@@ -203,7 +203,7 @@ def test_study_b_model_leads_the_rule_at_equal_alert_budget(tmp_path):
     assert m["caught_before"] > 0.5 and m["median_lead"] is not None and m["median_lead"] >= 2          # 모델은 반응 전에 대부분, 몇 분 먼저
     assert m["precision"] >= r["precision"] * 0.8                              # 일찍 잡는다고 정밀도를 희생하지 않음
     txt = P.report_b(res, model)
-    assert "기존 방식" in txt and "징후 모델 ×0.5" in txt and "징후 모델 ×4" in txt and "징후가 쓸모 있음" in txt
+    assert "기존 방식" in txt and "징후 모델 ×0.5" in txt and "징후 모델 ×4" in txt and "모두 기존 방식보다 낫다고 볼 수 있음" in txt
     assert "거래대금 배수" in txt                                               # 모델이 본 징후가 거래대금 계열
     assert len(res["curve"]) == 4 and [c["mult"] for c in res["curve"]] == [0.5, 1.0, 2.0, 4.0]
     # 알림 수 예산이 지켜지는지: 각 단계가 목표에 가까움 (쿨다운 때문에 정확히 같지는 않음)
@@ -217,7 +217,7 @@ def test_study_b_gives_no_edge_without_precursor(tmp_path):
     assert "error" not in model
     res = P.evaluate_b(s.db, model)
     assert all(c["caught_before"] < 0.2 for c in res["curve"])                # 신호 없는 데이터에서 '반응 전 포착'이 우연 수준을 크게 넘으면 안 됨
-    assert "징후가 쓸모 있음" not in P.report_b(res, model)
+    assert "모두 기존 방식보다 낫다고 볼 수 있음" not in P.report_b(res, model)
 
 
 def test_study_b_label_boundary_excludes_the_launch_minute():
@@ -235,11 +235,28 @@ def test_verdict_text_is_not_wrong_when_precision_ties():
     cur = lambda mult, prec, cb: {"mult": mult, "budget": 10 * mult, "alerts_per_day": 10 * mult, "precision": prec, "events": 100,
                                   "caught_before": cb, "caught_late5": 0.0, "median_lead": 5.0}
     res = {"days": 2, "rule": rule, "events_test": 100, "budget": 10.0,
-           "curve": [cur(0.5, 1.0, 0.4), cur(1.0, 1.0, 0.9), cur(2.0, 0.9, 0.9), cur(4.0, 0.8, 0.9)]}
+           "curve": [cur(0.5, 1.0, 0.4), cur(1.0, 1.0, 0.9), cur(2.0, 0.9, 0.9), cur(4.0, 0.8, 0.9)],
+           "ci": {"days": 6, "caught_diff_ci": (0.5, 0.9), "prec_diff_ci": (0.0, 0.0)}}
     res["model"] = res["curve"][1]
-    assert "징후가 쓸모 있음" in P.report_b(res, model)                         # 정밀도가 같아도(100% vs 100%) '정밀도 낮음'이라고 하지 않음
+    assert "모두 기존 방식보다 낫다고 볼 수 있음" in P.report_b(res, model)       # 정밀도가 같아도(100% vs 100%) '정밀도 낮음'이라고 하지 않음
+    res["ci"] = {"days": 6, "caught_diff_ci": (-0.1, 0.9), "prec_diff_ci": (-0.2, 0.1)}
+    assert "근거 없음" in P.report_b(res, model)                                # 구간이 0 을 포함하면 점추정이 커도 '근거 없음'
+    res["ci"] = {"days": 6, "caught_diff_ci": (0.3, 0.9), "prec_diff_ci": (-0.2, 0.1)}
+    assert "정밀도 차이는 입증 못 함" in P.report_b(res, model)
     res["curve"][3] = cur(4.0, 0.1, 0.2)
     assert "알림을 늘릴수록 정밀도가 급격히 떨어짐" in P.report_b(res, model)
+
+
+def test_day_bootstrap_is_deterministic_and_brackets_a_clear_difference():
+    # 모델이 매일 사건 10개 중 8개, 규칙은 1개를 반응 전에 잡음(알림은 같은 수·정밀도 같음) → 포착 차이 구간이 0 위, 정밀도 차이 0
+    days = [{"ev": 10, "r_caught": 1, "m_caught": 8, "r_tp": 5, "r_n": 10, "m_tp": 5, "m_n": 10}] * 6
+    a, b = P.day_bootstrap(days), P.day_bootstrap(days)
+    assert a == b and a["days"] == 6
+    lo, hi = a["caught_diff_ci"]
+    assert abs(lo - 0.7) < 1e-9 and abs(hi - 0.7) < 1e-9 and a["prec_diff_ci"] == (0.0, 0.0)
+    mixed = [dict(days[0], m_caught=1)] * 3 + [dict(days[0])] * 3                    # 반만 차이가 있으면 구간이 넓어져 0 아래까지 내려갈 수 있음
+    lo2, hi2 = P.day_bootstrap(mixed)["caught_diff_ci"]
+    assert lo2 < 0.35 < hi2
 
 
 def test_cli_runs_end_to_end(tmp_path, capsys):

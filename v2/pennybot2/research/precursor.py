@@ -391,6 +391,22 @@ def alert_metrics(starts_by_seg, alerts_by_seg, days: float, K: int = 10) -> dic
             "median_lead": float(np.median(leads)) if leads else None}
 
 
+def day_bootstrap(per_day: list[dict], n: int = 2000, seed: int = 0) -> dict:
+    """같은 알림 수의 두 방식(규칙 r, 모델 m)을 '날짜 단위 복원추출'로 비교: (모델 − 규칙) 반응 전 포착률·정밀도 차이의 95% 구간.
+    사건·알림은 같은 날 안에서 서로 묶여 있으므로 사건 단위가 아니라 날짜 단위로 뽑는다. per_day 원소: ev, r_caught, m_caught, r_tp, r_n, m_tp, m_n."""
+    rng = np.random.default_rng(seed)
+    A = np.array([[d[k] for k in ("ev", "r_caught", "m_caught", "r_tp", "r_n", "m_tp", "m_n")] for d in per_day], float)
+    out = {"caught": [], "prec": []}
+    for _ in range(n):
+        s = A[rng.integers(0, len(A), len(A))].sum(axis=0)
+        if s[0] <= 0 or s[4] <= 0 or s[6] <= 0:
+            continue
+        out["caught"].append(s[2] / s[0] - s[1] / s[0])
+        out["prec"].append(s[5] / s[6] - s[3] / s[4])
+    ci = lambda v: (float(np.quantile(v, 0.025)), float(np.quantile(v, 0.975))) if v else (None, None)
+    return {"days": len(per_day), "caught_diff_ci": ci(out["caught"]), "prec_diff_ci": ci(out["prec"])}
+
+
 def evaluate_b(db, model: dict, run=0.20, horizon=30, K=10, min_dv=50_000, price=(0.2, 10.0), since=None, max_symbols=None,
                alerts_per_day: float | None = None) -> dict:
     """시험 구간(마지막 20% 일자)을 분 단위 전부 다시 계산: 기존 방식과 '같은 알림 수'로 맞춘 모델의 정밀도·반응 전 포착률·앞선 시간."""
@@ -434,8 +450,17 @@ def evaluate_b(db, model: dict, run=0.20, horizon=30, K=10, min_dv=50_000, price
     for mult in (0.5, 1.0, 2.0, 4.0):
         thr = at_budget(base * mult)
         curve.append({"mult": mult, "budget": base * mult, "thr": float(thr), **metrics(model_alerts(thr))})
+    mal = model_alerts(curve[1]["thr"])
+    per_day = []
+    for dt in sorted({g["date"] for g in segs}):
+        idx = [i for i, g in enumerate(segs) if g["date"] == dt]
+        st = [segs[i]["starts"] for i in idx]
+        r = alert_metrics(st, [segs[i]["rule"] for i in idx], 1, K)
+        m = alert_metrics(st, [mal[i] for i in idx], 1, K)
+        per_day.append({"ev": r["events"], "r_caught": r["caught_before"] * r["events"], "m_caught": m["caught_before"] * m["events"],
+                        "r_tp": r["precision"] * r["n_alerts"], "r_n": r["n_alerts"], "m_tp": m["precision"] * m["n_alerts"], "m_n": m["n_alerts"]})
     return {"days": days, "rule": rule, "model": curve[1], "curve": curve, "thr": curve[1]["thr"], "budget": base,
-            "events_test": rule["events"]}
+            "events_test": rule["events"], "ci": day_bootstrap(per_day)}
 
 
 def report_b(res: dict, model: dict) -> str:
@@ -452,13 +477,20 @@ def report_b(res: dict, model: dict) -> str:
            for c in res["curve"]], ""]
     if res["events_test"] < 50:
         L.append("⚠ 시험 사건이 50건 미만이라 위 비교는 참고용(판단 불가).")
-    elif m["precision"] >= r["precision"] * 0.9 and m["caught_before"] > r["caught_before"] + 0.1:
-        L.append(f"판정: 같은 알림 수(×1)에서 모델이 '급등이 이어진 비율'을 유지하면서 반응 전에 {pc(m['caught_before'])} 잡음"
-                 f"(기존 방식 {pc(r['caught_before'])}) → 징후가 쓸모 있음. 추가 검증(다른 기간·실제 틱) 후 채택.")
-    elif m["caught_before"] > r["caught_before"] + 0.1:
-        L.append("판정: 반응 전에는 더 많이 잡지만 '급등이 이어진 비율'이 기존 방식보다 낮음 → 알림 피로 위험, 임계값·특징 재검토.")
     else:
-        L.append("판정: 기존 방식보다 반응 전에 더 잡는다는 근거 없음 → 징후가 '사건 전에도 있지만 평소에도 흔한' 것일 수 있음.")
+        (cl, ch), (pl, ph) = res["ci"]["caught_diff_ci"], res["ci"]["prec_diff_ci"]
+        d = lambda x: f"{x * 100:+.1f}%p"
+        L.append(f"같은 알림 수(×1)에서 모델 − 기존 방식, 날짜 {res['ci']['days']}일 단위 재추출 95% 구간: 반응 전 포착 {d(m['caught_before'] - r['caught_before'])} ({d(cl)} ~ {d(ch)}), "
+                 f"급등 이어짐 {d(m['precision'] - r['precision'])} ({d(pl)} ~ {d(ph)})")
+        if cl > 0 and pl >= 0:
+            L.append("판정: 반응 전 포착·정밀도 모두 기존 방식보다 낫다고 볼 수 있음(구간이 0 위). 추가 검증(동결 이후 기간·실제 틱) 후 채택.")
+        elif cl > 0 and ph < 0:
+            L.append("판정: 반응 전에는 더 많이 잡지만 '급등이 이어진 비율'은 기존보다 확실히 낮음 → 알림 피로 위험, 임계값·특징 재검토.")
+        elif cl > 0:
+            L.append("판정: 반응 전 포착은 더 많다고 볼 수 있고(구간이 0 위), 정밀도 차이는 입증 못 함(구간이 0 포함).")
+        else:
+            L.append("판정: 기존 방식보다 반응 전에 더 잡는다는 근거 없음(구간이 0 포함) → 징후가 '사건 전에도 있지만 평소에도 흔한' 것일 수 있음.")
+        L.append("(탐색 구간이 섞인 결과면 검증이 아니라 탐색용 — 동결 이후 데이터로 같은 명령을 다시 돌릴 것)")
     ev = {c["mult"]: c for c in res["curve"]}
     if ev[4.0]["precision"] < 0.5 * max(ev[1.0]["precision"], 1e-9):
         L.append("⚠ 알림을 늘릴수록 정밀도가 급격히 떨어짐 — 낮은 임계값에서는 평범한 분이 먼저 알림을 소모하고 쿨다운이 진짜 징후를 가립니다. 임계값(알림 수)을 신중히.")
