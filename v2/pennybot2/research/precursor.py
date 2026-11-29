@@ -478,7 +478,8 @@ def main(argv: list[str]) -> int:
         return 2
     run, hz, K = float(opt.get("--run", 0.20)), int(opt.get("--horizon", 30)), int(opt.get("--K", 10))
     mx = int(opt["--max-symbols"]) if "--max-symbols" in opt else 300
-    db = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True)
+    from ..core.store import open_ro
+    db = open_ro(path, opt.get("--extra"))
     print(f"1분봉 읽는 중 (종목 최대 {mx}개, 급등 = {hz}분 안 +{run * 100:.0f}%)... 몇 분 걸릴 수 있음")
     data = build(db, run, hz, K, float(opt.get("--min-dv", 50_000)), since=opt.get("--since"), max_symbols=mx,
                  p_neg=float(opt.get("--pneg", 0.05)))

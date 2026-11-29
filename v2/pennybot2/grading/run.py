@@ -127,7 +127,8 @@ def main(argv: list[str]) -> int:
         print(__doc__)
         return 2
     cost, n_ctrl = float(opt.get("--cost", 1.0)), int(opt.get("--controls", 3000))
-    db = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True)
+    from ..core.store import open_ro
+    db = open_ro(path, opt.get("--extra"))
     if "--alerts-db" in opt:              # 신호는 따로 저장된 DB(예: 백테스트 결과)에서, 1분봉은 위 DB 에서
         adb = sqlite3.connect(f"file:{Path(opt['--alerts-db']).as_posix()}?mode=ro", uri=True)
         alerts = load_alerts(adb, opt.get("--kind"))

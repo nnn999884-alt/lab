@@ -216,15 +216,15 @@ def pseudo_ticks(ts: float, o: float, h: float, l: float, c: float, v: float) ->
 
 
 def backtest(db_path, out_path, since: str | None = None, max_symbols: int | None = None,
-             variants=DEFAULT_VARIANTS, warmup_bars: int = 30, price_range=(0.0, 1e9)) -> dict:
+             variants=DEFAULT_VARIANTS, warmup_bars: int = 30, price_range=(0.0, 1e9), extra=None) -> dict:
     """저장된 1분봉(bars_1m)을 종목별로 시간순으로 흘려 조기 감지 신호와, 비교용 '늦은 감지'(기존 5분 +10%) 신호를 out_path 의 signals 표에 저장.
     종목·거래일마다 처음 warmup_bars 개 봉은 기준선을 쌓는 데만 쓰고 신호를 내지 않는다(기준선 없이 터짐으로 오인하는 것 방지)."""
     import sqlite3
     from pathlib import Path
 
-    from ..core.store import Store
+    from ..core.store import Store, open_ro
     from .surge import SurgeDetector
-    src = sqlite3.connect(f"file:{Path(db_path).as_posix()}?mode=ro", uri=True)
+    src = open_ro(db_path, extra)
     out = Store(out_path)
     out.db.execute("DELETE FROM signals")
     q = "SELECT symbol, ts, open, high, low, close, volume FROM bars_1m"
@@ -273,7 +273,7 @@ def main_backtest(argv: list[str]) -> int:
         print("사용: python -m pennybot2 backtest-ignite DB경로 [--out=state/backtest_signals.db] [--since=2026-10-15] [--max-symbols=N]")
         return 2
     out = opt.get("--out", "state/backtest_signals.db")
-    counts = backtest(path, out, opt.get("--since"), int(opt["--max-symbols"]) if "--max-symbols" in opt else None)
+    counts = backtest(path, out, opt.get("--since"), int(opt["--max-symbols"]) if "--max-symbols" in opt else None, extra=opt.get("--extra"))
     print("신호 수:", counts or "없음")
     print(f"저장: {out}\n다음 → 같은 기준으로 채점·비교:  python -m pennybot2 grade {path} --alerts-db={out}\n"
           "(1분봉을 4개 가짜 틱으로 쪼갠 근사이므로 규칙끼리·'surge'(늦은 감지)와의 상대 비교로만 볼 것)")

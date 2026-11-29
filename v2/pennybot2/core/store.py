@@ -18,6 +18,16 @@ CREATE TABLE IF NOT EXISTS candidates (
 """
 
 
+def open_ro(path, extra=None) -> sqlite3.Connection:
+    """분석용 읽기 전용 연결. extra(gaps.db 같은 보충 1분봉 DB)가 있으면 bars_1m 을 '원본 + 보충' 합친 임시 뷰로 바꿔 읽는다 — 원본은 건드리지 않음.
+    보충 DB 는 원본에 그 종목-일 봉이 0개인 날만 담고 있으므로(gaps 명령) 중복 없이 합쳐진다."""
+    db = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True)
+    if extra:
+        db.execute("ATTACH DATABASE ? AS extra", (f"file:{Path(extra).as_posix()}?mode=ro",))
+        db.execute("CREATE TEMP VIEW bars_1m AS SELECT * FROM main.bars_1m UNION ALL SELECT * FROM extra.bars_1m")
+    return db
+
+
 class Store:
     def __init__(self, path: Path | str):
         if str(path) != ":memory:":

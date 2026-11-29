@@ -37,3 +37,36 @@ def test_exch_order_master_market_first_then_rest():
     assert gaps.exch_order("NYSE") == ["81", "82", "83"]
     assert gaps.exch_order("NASDAQ") == ["82", "81", "83"]
     assert gaps.exch_order("") == ["82", "81", "83"]          # 마스터에 없는 종목(AMEX 일 수 있음)은 전부 시도
+
+
+def test_group_runs_merges_only_adjacent_days_of_same_symbol():
+    days = ["d1", "d2", "d3", "d4", "d5"]
+    jobs = [("A", "d5"), ("A", "d4"), ("A", "d2"), ("B", "d2"), ("B", "d1")]
+    assert gaps.group_runs(jobs, days) == [("A", ["d5", "d4"]), ("A", ["d2"]), ("B", ["d2", "d1"])]      # A 의 d4→d2 는 d3 가 끼어 있어 분리
+    assert gaps.group_runs([("A", "d5"), ("A", "d4"), ("A", "d3")], days, max_len=2) == [("A", ["d5", "d4"]), ("A", ["d3"])]
+
+
+def test_parse_rows_accepts_several_days():
+    rows = [{"date": "20261118", "loctime": "100000", "open": "1", "high": "2", "low": "1", "close": "2", "exevol": "5"},
+            {"date": "20261119", "loctime": "100000", "open": "2", "high": "3", "low": "2", "close": "3", "exevol": "6"},
+            {"date": "20261120", "loctime": "100000", "open": "3", "high": "3", "low": "3", "close": "3", "exevol": "7"}]
+    got = gaps.parse_rows(rows, {"2026-11-18", "2026-11-19"})
+    assert [r[2] for r in got] == ["2026-11-18", "2026-11-19"]
+
+
+def test_build_jobs_skips_expensive_non_runners():
+    have = {"BIG": {"d1": 500, "d3": 500}, "PEN": {"d1": 500, "d3": 500}, "RUN": {"d1": 500, "d3": 500}}
+    price = {"BIG": 14.0, "PEN": 1.0, "RUN": 9.0}
+    jobs = gaps.build_jobs(have, ["d1", "d2", "d3"], {"RUN"}, set(), price)
+    assert sorted({s for s, _ in jobs}) == ["PEN", "RUN"]          # 5달러 넘는 BIG 은 제외, 급등 이력(RUN)은 가격과 무관하게 포함
+
+
+def test_open_ro_merges_extra_without_touching_main(tmp_path):
+    from pennybot2.core.store import Store, open_ro
+    a, b = Store(tmp_path / "a.db"), Store(tmp_path / "b.db")
+    a.put_bars([("X", "2026-11-17T15:00:00+00:00", "2026-11-17", "REGULAR", 1, 1, 1, 1, 10)])
+    b.put_bars([("X", "2026-11-18T15:00:00+00:00", "2026-11-18", "REGULAR", 2, 2, 2, 2, 20)])
+    a.db.close(); b.db.close()
+    db = open_ro(tmp_path / "a.db", tmp_path / "b.db")
+    assert [r[0] for r in db.execute("SELECT trade_date FROM bars_1m WHERE symbol='X' ORDER BY ts")] == ["2026-11-17", "2026-11-18"]
+    assert open_ro(tmp_path / "a.db").execute("SELECT COUNT(*) FROM bars_1m").fetchone()[0] == 1      # extra 없으면 원본만
