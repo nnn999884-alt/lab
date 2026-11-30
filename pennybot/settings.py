@@ -7,7 +7,7 @@ from pathlib import Path
 
 DEFAULTS = {
     "strategies": {"S1": True, "S2": True, "S3": True, "S4": True, "S5": True, "S6": True, "M1": False, "A1": True, "D1": True, "B1": True},   # M1 데이마켓 후보: 11/15 기본 꺼짐
-    "alerts": {"presurge": True, "burst": True, "early20": True, "after_move": True, "bottom_bounce": True, "steady": False, "halt": True, "pre_open": True, "vtrade": True, "dm_pick": True, "night_cands": True, "briefing": True, "perf": True, "reaccel": True, "approach": True, "early_watch": True, "absorb": True, "dna": True, "fast": True, "miss": True, "spike_start": True, "day_open": True, "slow_climb": True, "ignition": True, "breakout": True},
+    "alerts": {"presurge": True, "burst": False, "early20": True, "after_move": True, "bottom_bounce": True, "steady": False, "halt": True, "pre_open": True, "vtrade": True, "dm_pick": True, "night_cands": True, "briefing": True, "perf": True, "reaccel": True, "approach": True, "early_watch": True, "absorb": True, "dna": True, "fast": True, "miss": True, "spike_start": True, "day_open": True, "slow_climb": True, "ignition": True, "breakout": True},
     "realtime": True,
     # 11/12: 전 종목 훑기로 잡은 뒤 2분 안 웹소켓 대금 기준 ($, 세션별) · 감시 목록 시총 상한 · 20일 평균 거래대금 하한 (0 = 끔)
     "sweep_min_dollar": {"DAY": 1000, "PRE": 3000, "REGULAR": 5000, "AFTER": 5000},

@@ -438,6 +438,7 @@ def test_realtime_alert_sends(tmp_path):
     col.c, col.cal = C(), Cal()
     col.clock = lambda: T0 + timedelta(minutes=3)                        # 04:03 ET
     col._rt_shares = {"PENX": 1e6}
+    col._settings.value["alerts"]["burst"] = True        # 12/01 기본은 꺼짐(매매도 안 함) — 이 테스트는 알림 메커니즘 자체를 본다
     col._rt_alert(st, "PENX", 80000.0, 70000.0, 1.08)
     assert len(sent.msgs) == 1 and "⚡ 실시간 1분 $80K · 회전율 7.0%" in sent.msgs[0][0]
     col._rt_alert(st, "PENX", 90000.0, 80000.0, 1.10)                    # 하루 한 번
