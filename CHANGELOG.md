@@ -1,6 +1,11 @@
 # 변경 기록 (CHAN
 
 ## 2026-11-30
+- **A1·D1·B1 최소 거래량 필터(`min_dv3`) 추가**: INEO 사례(11/30, 매수 순간 3분 거래대금 $182 → 사자마자 0분 만에 −31% 손절)처럼
+  거래가 거의 없는 종목은 호가 하나만 튀어도 그게 그대로 체결가·손절가가 돼 버린다. `alert_limit`·`deep_limit`·`breakout_mimic`
+  모두 매수 직전 `flowscore.metrics()`의 3분 거래대금(`dv3`)을 계산할 수 있는데 설정값(`min_dv3`, 기본 $600 —
+  `flowscore.DV3` 분포 하위 10% 근처) 미달이면 사지 않는다(1분봉 데이터 자체가 부족해 계산이 안 될 땐 그대로 산다).
+  `config.yaml`에서 전략별로 조정 가능.
 - **"🚀 고점 돌파(외부 신호 재현)" 신호 + 전용 전략 B1(`breakout_mimic`) 추가**: 다른 사람 봇(타봇) 자기 신호 모양 — 오늘 새 고점 분봉 + 전날 종가 대비 +25%↑ + 최근 5분 거래대금 $90만↑ + 최근 15분 +6%↑ + **시총 $30M 이상**만(`precursor.breakout_signal`, 설정 `alerts.breakout`). 시총 필터가 핵심: 이 모양을 느슨하게 재현하면 비용 후 전부 마이너스였지만(`research/REPORT_타봇_신호_분석_1116.md` §7), 시총 $30M 이상만 추리면 비용 후 약 +1.7%(71건 — 표본 작아 확정 아님). 이 신호 전용으로 **A1(우리 알림 전체 공통 재현)과 신호·매수매도조건 둘 다 다른 전용 전략 `breakout_mimic`(B1)** 을 만들었다 — 신호가 −5% 지정가 3분, 체결되면 익절 +30%·손절 −30%·**2시간 뒤 무조건 정리**(A1·D1·M1(SWING)과 달리 보유기한 강제청산을 그대로 둔다, 그 봇 실제 규칙 그대로 §3). 수집기는 `_b1_order`로 전용 vsignals(`strat='B1'`) 주문을 내고(`_a1_tick`이 A1과 같이 즉시 체결 감지), `trading/breakoutmimic.py`가 그 주문을 읽어 모의 매수한다. `config.yaml`의 `collector.vsignal_strategies`에 `B1` 추가, `trading.strategies.breakout_mimic` 설정 필요. 매수 규칙 검증은 아니다, 모의로 쌓아서 본다. `tests/test_breakout_signal.py`, `tests/test_breakout_mimic.py`.
 - **M1·A1·D1(SWING 전략) 보유 기한 강제청산 제거**: `trading/trader.py` `_exit_reason` 에서 SWING 전략(model_pick·alert_limit·deep_limit)은 `deadline`(hold_hours) 이 지나도 더 이상 강제로 팔지 않는다. 손절·익절·고점 대비 트레일링(`trail_from_high_pct`)으로만 정리한다. 기존엔 기한이 지나면 추세가 꺾이거나 4시간 더 지날 때 강제 청산했는데(`deadline_extend_hours`), SWING 전략엔 이 로직 자체를 안 타게 뺐다. 단타 전략(scalp 등)은 기존 그대로.
 

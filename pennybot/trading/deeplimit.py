@@ -42,6 +42,9 @@ class DeepLimit(AlertLimit):
                 continue                                           # 이미 많이 반등 — 신호 가격에서 너무 멀다
             deadline = datetime.fromisoformat(opened) + ttl + timedelta(hours=p.get("hold_hours", 2))
             fm = flowscore.metrics(ctx.mv.q, sym, opened)
+            min_dv3 = p.get("min_dv3", 0)
+            if min_dv3 and fm and fm.get("dv3", 0) < min_dv3:
+                continue                       # 거래가 거의 없으면 호가 하나 튀어도 그대로 체결·손절돼 버린다 (11/30 INEO)
             out.append(Plan(self.name, sym, True, f"D1 깊은 눌림(고점 −30% 도달): {reason}", score=float(flowscore.score(fm) or 0),
                             price=price, stop=price * (1 - p["stop_loss_pct"] / 100),
                             target=price * (1 + p["take_profit_pct"] / 100),

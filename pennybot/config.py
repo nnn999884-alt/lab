@@ -384,10 +384,13 @@ class TradingConfig:
         # 2026-11-27 알림 지정가(전략A): 알림가 −3% 지정가 3분(entry_ttl_seconds, 재호가 없음) → +30%/−30%/5시간 정리.
         # 수집기가 알림마다 남기는 가상 기록(vsignals A1 ORDER)을 읽어 모의 주문. 11/10~11/16 재현 +1.4%/건(불안정) —
         # 수익 검증이 아니라 모의로 쌓아 보려는 것이라 예산 작게. 매매 가격대($0.5~$5) 안의 알림만.
+        # min_dv3 (2026-11-30): 매수 순간 직전 3분 거래대금이 이 밑이면 안 산다 — 거래가 거의 없는 종목은 호가 하나 튀면
+        # 그게 그대로 체결가·손절가가 돼 버린다(INEO 11/30, dv3 $182 로 사자마자 0분 만에 −31% 손절). flowscore.DV3 분포
+        # 하위 10%(~$650) 근처를 끊는다.
         "alert_limit": {"enabled": False, "budget_pct": 0.10, "max_positions": 0, "sizing_slots": 3,
                         "entry_ttl_seconds": 180, "sessions": ["DAY", "PRE", "REGULAR", "AFTER"],
                         "hold_until_session_end": ["DAY", "PRE", "AFTER"],
-                        "entry_reprice": False, "min_price": 0.5, "max_price": 15.0, "hold_hours": 5,
+                        "entry_reprice": False, "min_price": 0.5, "max_price": 15.0, "hold_hours": 5, "min_dv3": 600.0,
                         "market_alert_kinds": ["early20", "reaccel"], "market_max_spread_pct": 2.0,
                         "market_max_chase_pct": 1.0, "market_max_drop_pct": 1.0,
                         "take_profit_pct": 30.0, "stop_loss_pct": 30.0,
@@ -398,6 +401,7 @@ class TradingConfig:
         "deep_limit": {"enabled": False, "budget_pct": 0.10, "max_positions": 0, "sizing_slots": 3,
                        "entry_ttl_seconds": 180, "sessions": ["DAY", "PRE", "REGULAR", "AFTER"],
                        "entry_reprice": False, "min_price": 0.01, "max_price": 15.0, "hold_hours": 2, "max_chase_pct": 10.0,
+                       "min_dv3": 600.0,
                        "take_profit_pct": 30.0, "stop_loss_pct": 10.0,
                        "stop_loss_pct_override": 0.0, "take_profit_pct_override": 0.0, "gap_risk_pct": 10.0,
                        "trail_from_high_pct": 5.0, "trail_min_gain_pct": 5.0},
@@ -406,7 +410,7 @@ class TradingConfig:
         # 익절 +30%·손절 −30%·2시간 뒤 무조건 정리(SWING 아님 — A1·D1·M1 과 달리 보유기한을 그대로 강제 청산한다, 그 봇도 그렇게 함).
         "breakout_mimic": {"enabled": False, "budget_pct": 0.10, "max_positions": 0, "sizing_slots": 3,
                            "entry_ttl_seconds": 180, "sessions": ["DAY", "PRE", "REGULAR", "AFTER"],
-                           "entry_reprice": False, "min_price": 0.5, "max_price": 15.0, "hold_hours": 2,
+                           "entry_reprice": False, "min_price": 0.5, "max_price": 15.0, "hold_hours": 2, "min_dv3": 600.0,
                            "take_profit_pct": 30.0, "stop_loss_pct": 30.0,
                            "stop_loss_pct_override": 0.0, "take_profit_pct_override": 0.0, "gap_risk_pct": 30.0},
         "model_pick": {"enabled": False, "budget_pct": 0.10, "max_positions": 0, "sizing_slots": 3,

@@ -83,6 +83,9 @@ class AlertLimit(Strategy):
                     pass
             entry_reason = f"A1 {'즉시 매수' if market else '눌림 지정가'}: {reason}"
             fm = flowscore.metrics(ctx.mv.q, sym, opened)               # 수급 강도 점수 (알림 순간 거래대금·회전율·거래량)
+            min_dv3 = p.get("min_dv3", 0)
+            if min_dv3 and fm and fm.get("dv3", 0) < min_dv3:
+                continue                       # 거래가 거의 없으면 호가 하나 튀어도 그대로 체결·손절돼 버린다 (11/30 INEO)
             out.append(Plan(self.name, sym, True, entry_reason, score=float(flowscore.score(fm) or 0), price=price,
                             stop=price * (1 - p["stop_loss_pct"] / 100),
                             target=price * (1 + p["take_profit_pct"] / 100),

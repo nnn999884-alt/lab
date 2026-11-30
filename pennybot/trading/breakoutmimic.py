@@ -49,6 +49,9 @@ class BreakoutMimic(Strategy):
                 continue
             deadline = datetime.fromisoformat(opened) + ttl + timedelta(hours=p.get("hold_hours", 2))
             fm = flowscore.metrics(ctx.mv.q, sym, opened)
+            min_dv3 = p.get("min_dv3", 0)
+            if min_dv3 and fm and fm.get("dv3", 0) < min_dv3:
+                continue                       # 거래가 거의 없으면 호가 하나 튀어도 그대로 체결·손절돼 버린다 (11/30 INEO)
             out.append(Plan(self.name, sym, True, f"B1 고점 돌파(외부 신호 재현): {reason}",
                             score=float(flowscore.score(fm) or 0), price=limit,
                             stop=limit * (1 - p["stop_loss_pct"] / 100),
