@@ -12,10 +12,11 @@ ET = ZoneInfo("America/New_York")
 WIN, LOSS, RUN30 = 1.20, 0.90, 1.30
 KINDS = ("precursor", "burst", "reaccel", "approach")         # 대시보드 '조기 감지' 표
 # 성적표(장 마감 요약·누적 적중률·alert-stats)는 알림 전 종류 (2026-11-08: 예전엔 위 4종만 세서 새 알림은 실제 성적을 몰랐음)
-ALL_KINDS = KINDS + ("early20", "early_watch", "bottom_bounce", "absorb", "spike_start", "slow_climb", "ignition")
+ALL_KINDS = KINDS + ("early20", "early_watch", "bottom_bounce", "absorb", "spike_start", "slow_climb", "ignition", "breakout")
 LABELS = {"precursor": "🚨 급등 전조", "burst": "📶 거래 터짐", "reaccel": "🔁 재가속", "approach": "👀🎯 고점 접근",
           "early20": "🌙 정규장 전 +20%", "early_watch": "👀 초기 경보", "bottom_bounce": "🌊 바닥 재반등", "absorb": "🧲 물량 흡수",
-          "spike_start": "🚀 급등 시작", "slow_climb": "🐢 천천히 오름", "ignition": "🔥 데이·프리 점화"}
+          "spike_start": "🚀 급등 시작", "slow_climb": "🐢 천천히 오름", "ignition": "🔥 데이·프리 점화",
+          "breakout": "🚀 고점 돌파 (외부 신호 재현)"}
 MORE50 = 1.50       # 알림 뒤 그날 고가가 알림가 +50%↑ (점화 알림 검증 기준)
 FEE_ROUND_TRIP = 0.2    # 수수료 왕복 % (사고 팔 때 각 0.1% 가정 — 실제 증권사 수수료로 바꿀 것)
 QUOTE_MAX_AGE = timedelta(seconds=180)   # 알림 직전 이 안에 저장된 호가만 비용 계산에 쓴다

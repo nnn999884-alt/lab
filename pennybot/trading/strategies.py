@@ -615,12 +615,26 @@ from .alertlimit import AlertLimit   # noqa: E402
 
 ALL[AlertLimit.name] = AlertLimit
 
+from .deeplimit import DeepLimit  # noqa: E402
+
+ALL[DeepLimit.name] = DeepLimit
+STRATEGY_KO[DeepLimit.name] = "D1 깊은 눌림 지정가"
+STRATEGY_GROUP[next(iter(STRATEGY_GROUP))].append(DeepLimit.name)
+GROUP_OF[DeepLimit.name] = next(iter(STRATEGY_GROUP))
+
 from .modelpick import ModelPick  # noqa: E402
 
 ALL[ModelPick.name] = ModelPick
 STRATEGY_KO[ModelPick.name] = "M1 데이마켓"
 STRATEGY_GROUP[next(iter(STRATEGY_GROUP))].append(ModelPick.name)
 GROUP_OF[ModelPick.name] = next(iter(STRATEGY_GROUP))
+
+from .breakoutmimic import BreakoutMimic  # noqa: E402
+
+ALL[BreakoutMimic.name] = BreakoutMimic
+STRATEGY_KO[BreakoutMimic.name] = "B1 고점 돌파(외부 재현)"
+STRATEGY_GROUP[next(iter(STRATEGY_GROUP))].append(BreakoutMimic.name)
+GROUP_OF[BreakoutMimic.name] = next(iter(STRATEGY_GROUP))
 
 from .rules7 import CatalystPullback   # noqa: E402
 

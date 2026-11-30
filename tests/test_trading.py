@@ -102,6 +102,7 @@ def test_a1_price_range_extends_to_15(env):
     mv.q = lambda sql, args=(): [("IN", 15.0, opened, "signal", 15.0),
                                  ("OUT", 15.01, opened, "signal", 15.01)]
     tr.tcfg.strategies["alert_limit"]["sessions"] = ["DAY", "PRE", "REGULAR", "AFTER"]
+    tr.tcfg.strategies["alert_limit"]["hold_until_session_end"] = []
     plans = AlertLimit(tr.tcfg.strategies["alert_limit"]).scan(
         Ctx(clock[0], D, "PRE", tr.cal, mv, tr.tcfg))
     assert [p.symbol for p in plans] == ["IN"]
@@ -620,6 +621,55 @@ def test_morning_cutoff_flattens_positions_regardless_of_strategy_deadline(env):
     tr.tick()
     t = j.q("SELECT status, exit_reason FROM trades WHERE symbol='FLO'")[0]
     assert t["status"] == "CLOSED" and t["exit_reason"] == "장 마감 전 정리"
+
+
+def test_deadline_extends_only_while_still_rising(env):
+    """강제 청산 시각에 아직 오르는 중이면 안 팔고, 추세가 꺾이거나 기한 뒤 4시간이 지나면 판다 (단타 전략만 — SWING 전략은 보유 기한 강제청산 자체가 없음, test_swing_strategy_has_no_deadline_exit 참고)."""
+    tr, market, mv, clock, j, ctl, ex = env
+    clock[0] = et(10, 0)
+    dl = clock[0] - timedelta(minutes=1)
+    t = {"id": 1, "symbol": "PEN", "strategy": "scalp", "remaining": 10, "qty": 10, "entry_price": 1.00,
+         "high_water": 1.10, "deadline": dl.isoformat(), "sell_from": dl.isoformat(), "stop": 0.7, "target": 1.3,
+         "trade_date": D.isoformat(), "entry_ts": (dl - timedelta(hours=5)).isoformat(), "scaled": 0, "trail_pct": 0}
+    rows_up = [(1.10,)] + [(1.05,)] * 9 + [(1.00,)]           # 10분 전 종가 1.00 → 지금 1.09 로 상승
+    mv.q = lambda sql, args=(): rows_up
+    mv._asof = lambda: clock[0].isoformat()
+    assert tr._deadline_extend(t, 1.09, clock[0]) is True
+    assert tr._exit_reason(t, 1.09, clock[0], "REGULAR") is None             # 기한이 지났어도 안 판다
+    assert tr._deadline_extend(t, 1.05, clock[0]) is False                    # 고점 1.10 에서 3% 넘게 밀림
+    assert tr._exit_reason(t, 1.05, clock[0], "REGULAR")[0] == "강제 청산 시각"
+    assert tr._deadline_extend(t, 0.99, clock[0]) is False                    # 진입가 아래
+    mv.q = lambda sql, args=(): [(1.10,)] + [(1.20,)] * 9 + [(1.20,)]         # 10분 전보다 낮음 = 꺾임
+    assert tr._deadline_extend(t, 1.09, clock[0]) is False
+    mv.q = lambda sql, args=(): rows_up
+    assert tr._deadline_extend(t, 1.09, dl + timedelta(hours=4, minutes=1)) is False   # 최대 연장 4시간
+
+
+def test_alert_limit_trails_from_high_after_gain(env):
+    """A1·D1: 고점이 진입가 +5% 를 넘은 뒤 고점 대비 −5% 밀리면 익절 (수익 지키기). +10% 못 간 건 건드리지 않는다."""
+    tr, market, mv, clock, j, ctl, ex = env
+    clock[0] = et(10, 0)
+    dl = clock[0] + timedelta(hours=1)
+    t = {"id": 1, "symbol": "PEN", "strategy": "alert_limit", "remaining": 10, "qty": 10, "entry_price": 1.00,
+         "high_water": 1.20, "deadline": dl.isoformat(), "sell_from": dl.isoformat(), "stop": 0.7, "target": 1.3,
+         "trade_date": D.isoformat(), "entry_ts": (clock[0] - timedelta(minutes=30)).isoformat(), "scaled": 0, "trail_pct": 0}
+    r = tr._exit_reason(t, 1.12, clock[0], "REGULAR")           # 고점 1.20 에서 −6.7%
+    assert r and "고점 대비 −5% 익절" in r[0]
+    assert tr._exit_reason(t, 1.16, clock[0], "REGULAR") is None   # −3.3% 는 아직
+    t["high_water"] = 1.04                                         # +4% 까지만 갔다 → 트레일링 미작동
+    assert tr._exit_reason(t, 0.99, clock[0], "REGULAR") is None
+
+
+def test_swing_strategy_has_no_deadline_exit(env):
+    """M1·A1·D1(SWING)은 hold_hours 기한이 지나도 강제 청산하지 않는다 — 손절·익절·고점 대비 트레일링으로만 정리 (2026-11-30)."""
+    tr, market, mv, clock, j, ctl, ex = env
+    clock[0] = et(10, 0)
+    dl = clock[0] - timedelta(hours=10)                            # 기한이 한참 지난 상태
+    t = {"id": 1, "symbol": "PEN", "strategy": "alert_limit", "remaining": 10, "qty": 10, "entry_price": 1.00,
+         "high_water": 1.02, "deadline": dl.isoformat(), "sell_from": dl.isoformat(), "stop": 0.7, "target": 1.3,
+         "trade_date": D.isoformat(), "entry_ts": (dl - timedelta(hours=5)).isoformat(), "scaled": 0, "trail_pct": 0}
+    # 고점에서 거의 안 밀렸고 손절·익절도 안 걸림 — 기한만 지난 상태인데도 강제 청산 사유가 나오면 안 된다
+    assert tr._exit_reason(t, 1.00, clock[0], "REGULAR") is None
 
 
 def test_stop_loss_suppressed_near_session_transition(env):

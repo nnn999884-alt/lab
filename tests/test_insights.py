@@ -223,7 +223,7 @@ def test_runners_and_approach_before_breakout(tmp_path):
     j2, = jobs()
     assert j2[3] == 2 and col._approach(st, T0 + td(minutes=1), "PRE", "PENX", 2.10, 2, j2[4], 1.0)
     msgs = [m[0] for m in sent.msgs if m[0].startswith(("👀", "🎯"))]
-    assert msgs[0].startswith("👀 이전 고점 접근 · PENX(펜엑스) — 6일 전 +120% 급등주") and "$2.20" in msgs[0]
+    assert msgs[0].startswith("👀 이전 고점 접근 · PENX(펜엑스)") and "6일 전 +120% 급등" in msgs[0] and "$2.20" in msgs[0]
     assert msgs[1].startswith("🎯 이전 고점 임박") and "+4.8%" in msgs[1]
     assert not col._approach(st, T0 + td(minutes=2), "PRE", "PENX", 2.12, 2, 9e4, 1.0)   # 단계마다 하루 한 번
     from pennybot.precursor import runner_tag
@@ -240,9 +240,9 @@ def test_bottom_bounce_catches_second_wave_before_approach(tmp_path):
                        for d, (c0, h, c) in zip(days, bars) for lo in [min(c0, c)]])
     r = col._runners("2026-10-22")["PENX"]
     assert r["level"] == 2.2 and r["low"] == 0.9             # 고점 2.2, 그 뒤 바닥 0.9
-    assert not col._bottom_bounce_check(st, T0, "PRE", "PENX", 1.02, 1.0)   # 0.9 대비 +13% — 아직 15% 기준 밖
-    assert col._bottom_bounce_check(st, T0, "PRE", "PENX", 1.05, 1.0)       # 0.9 대비 +16.7% → 재반등
-    assert sent.msgs[-1][0].startswith("🌊 바닥 찍고 재반등 · PENX(펜엑스) — 6일 전 +120% 급등주")
+    assert not col._bottom_bounce_check(st, T0, "PRE", "PENX", 0.96, 1.0)   # 0.9 대비 +6.7% — 아직 8% 기준 밖
+    assert col._bottom_bounce_check(st, T0, "PRE", "PENX", 1.0, 1.0)        # 0.9 대비 +11% → 재반등 (8% 이상)
+    assert sent.msgs[-1][0].startswith("🌊 바닥 찍고 재반등 · PENX(펜엑스)")
     assert not col._bottom_bounce_check(st, T0, "PRE", "PENX", 1.06, 1.0)   # 하루 한 번
     assert not col._bottom_bounce_check(st, T0, "PRE", "PENX", 1.90, 1.0)   # 고점(2.2)의 80%(1.76) 넘으면 approach 몫
 

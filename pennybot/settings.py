@@ -6,11 +6,13 @@ import os
 from pathlib import Path
 
 DEFAULTS = {
-    "strategies": {"S1": True, "S2": True, "S3": True, "S4": True, "S5": True, "S6": True, "M1": False, "A1": True},   # M1 데이마켓 후보: 11/15 기본 꺼짐
-    "alerts": {"presurge": True, "burst": True, "early20": True, "after_move": True, "bottom_bounce": True, "steady": False, "halt": True, "pre_open": True, "vtrade": True, "dm_pick": True, "night_cands": True, "briefing": True, "perf": True, "reaccel": True, "approach": True, "early_watch": True, "absorb": True, "dna": True, "fast": True, "miss": True, "spike_start": True, "day_open": True, "slow_climb": True, "ignition": True},
+    "strategies": {"S1": True, "S2": True, "S3": True, "S4": True, "S5": True, "S6": True, "M1": False, "A1": True, "D1": True, "B1": True},   # M1 데이마켓 후보: 11/15 기본 꺼짐
+    "alerts": {"presurge": True, "burst": True, "early20": True, "after_move": True, "bottom_bounce": True, "steady": False, "halt": True, "pre_open": True, "vtrade": True, "dm_pick": True, "night_cands": True, "briefing": True, "perf": True, "reaccel": True, "approach": True, "early_watch": True, "absorb": True, "dna": True, "fast": True, "miss": True, "spike_start": True, "day_open": True, "slow_climb": True, "ignition": True, "breakout": True},
     "realtime": True,
     # 11/12: 전 종목 훑기로 잡은 뒤 2분 안 웹소켓 대금 기준 ($, 세션별) · 감시 목록 시총 상한 · 20일 평균 거래대금 하한 (0 = 끔)
     "sweep_min_dollar": {"DAY": 1000, "PRE": 3000, "REGULAR": 5000, "AFTER": 5000},
+    # 11/27: 대시보드 '우선 확인'(맨 위 네 종목) 자격 — 최근 1분 거래대금 최소 ($, 세션별). 주문(A1 $28·M1 $56)의 10~20배 + 호가 스프레드 3% 이하 약 90%↑
+    "top_min_dollar_1m": {"DAY": 1000, "PRE": 3000, "REGULAR": 10000, "AFTER": 10000},
     "universe_max_mcap": 500000000,
     "universe_min_adv": 25000,
     "vaccount": {"capital": 10000, "per_trade": 1000},

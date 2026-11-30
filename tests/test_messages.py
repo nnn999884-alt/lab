@@ -28,8 +28,8 @@ def test_name_appended_when_known_omitted_when_not():
 
 def test_formats():
     buy = msg.buy_filled(T, 120, 1.2345, "DAY")
-    assert "총 $148.14" in buy and "러너 오버나이트/데이마켓" in buy and "손절 $1.11" in buy
-    assert len(buy.split("\n")) <= 12          # 휴대폰에서 스크롤 없이 읽히게
+    assert "**$1.2345** × 120주 = **$148.14** (데이마켓)" in buy and "러너 오버나이트 / 데이마켓" in buy and "• **손절** : $1.11" in buy
+    assert len(buy.split("\n")) <= 14          # 휴대폰에서 스크롤 없이 읽히게
     c = msg.closed(T)
     assert "+$11.20 (+7.6%) · 120주" in c and "$1.2345 → $1.33" in c and "데이마켓 → 프리마켓" in c
     assert msg.usd(-3.5, sign=True) == "−$3.50" and msg.px(12.3) == "$12.30" and msg.pct(None) == "-"
@@ -61,12 +61,12 @@ def test_info_block_readable():
     L = msg.info_block(stats, brief, "30일 −45%, 데이마켓 전날 종가 근처")
     text = "\n".join(L)
     assert L[0] == ""                                        # 본문과 구분되는 빈 줄
-    assert "📊 오늘 +3.1% · 3.2M주 · $3.9M · 평소 4.1배" in text   # 한 줄 = 한 주제, 필요한 정보는 다 남긴다
-    assert "📉 30일 −45.0% · 60일 고점 대비 −70.0% · 변동폭 16%" in text
-    assert "🩳 공매도 오늘 52% · 대차 45% (15K주) · SSR" in text
-    assert "💧 희석 28점 · 동기: ATM 진행 중, 상폐 기한 D-40" in text
-    assert "📰 10-21 $2.0M · 주당 $0.8000" in text
+    assert "📊 **수급 & 위치**" in text and "• **오늘** : +3.1% · 3.2M주 · $3.9M · 평소 4.1배" in text   # 한 줄 = 한 주제, 필요한 정보는 다 남긴다
+    assert "• **위치** : 30일 −45.0% · 60일 고점 대비 −70.0% · 변동폭 16%" in text
+    assert "• **공매도** : 52% · 대차 45% (15K주) · SSR" in text
+    assert "⚠️ **이슈**" in text and "• **희석** : 희석 28점 · 동기: ATM 진행 중, 상폐 기한 D-40" in text
+    assert "• 10-21 $2.0M · 주당 $0.8000" in text
     assert text.rstrip().endswith("30일 −45%, 데이마켓 전날 종가 근처")
     assert msg.info_block() == []
     full = msg.buy_filled(T, 120, 1.2345, "DAY", L)
-    assert full.split("\n")[0] == "🟢 PENX 매수" and "$1.2345 · 120주 · 총 $148.14" in full
+    assert full.split("\n")[0] == "🟢 PENX 매수" and "**$1.2345** × 120주 = **$148.14**" in full

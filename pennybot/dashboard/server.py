@@ -580,7 +580,7 @@ class Data:
         return rows
 
     def virtual_signals(self, limit: int) -> list[dict]:
-        paper_sources = [source for source, strategy in (("A1", "alert_limit"), ("M1", "model_pick"))
+        paper_sources = [source for source, strategy in (("A1", "alert_limit"), ("M1", "model_pick"), ("D1", "deep_limit"), ("B1", "breakout_mimic"))
                          if self.cfg.mode == "paper" and self.cfg.trading.strategies.get(strategy, {}).get("enabled")]
         excluded = (" AND (v.strat IS NULL OR v.strat NOT IN (" + ",".join("?" for _ in paper_sources) + "))") if paper_sources else ""
         return self.m("SELECT v.*, (SELECT name FROM universe u WHERE u.symbol=v.symbol "

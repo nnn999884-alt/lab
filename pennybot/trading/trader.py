@@ -386,11 +386,11 @@ class Trader:
         t = self.journal.record_exit_fill(w.trade_id, delta, px, session, now, fee=self._fee(delta, px))
         if w.scale and not t["scaled"]:
             self.journal.set_scaled(w.trade_id, True, stop=t["entry_price"])   # 나머지는 본전 손절 + 트레일링
-            self.notifier.send(msg.scaled_out(t, delta, px, self._info(t["symbol"]), name=nm))
+            self.notifier.send(msg.scaled_out(t, delta, px, None, name=nm))
         if t["status"] == "CLOSED":
             self.exit_reprices.pop(w.trade_id, None)
             self._flat_ref.pop(w.trade_id, None)
-            self.notifier.send(msg.closed(self.journal.trade(w.trade_id), self._info(w.symbol), name=nm))
+            self.notifier.send(msg.closed(self.journal.trade(w.trade_id), None, name=nm))
 
     def _queue_entry_fill(self, w: Working, delta: int, px: float, session: str, now: datetime) -> None:
         """부분 체결이 1주씩 나도 알림은 한 줄로: fill_flush_seconds 동안 모아서 보낸다.
@@ -418,7 +418,7 @@ class Trader:
         t = self.journal.trade(trade_id)
         avg = b["value"] / b["qty"]
         filled, planned = int(t["qty"] or 0), int(t["planned_qty"] or b["qty"])
-        self.notifier.send(msg.buy_filled(t, b["qty"], avg, b["session"], self._info(t["symbol"], t.get("reason")),
+        self.notifier.send(msg.buy_filled(t, b["qty"], avg, b["session"], self._info(t["symbol"]),
                                           name=self._name(t["symbol"]), filled=filled, planned=planned))
 
     def _name(self, symbol: str) -> str | None:
@@ -793,27 +793,69 @@ class Trader:
             return None                                # 거래량·대금 마른 하락 = 매집
         return "물량 던지기 청산"
 
+    def _deadline_extend(self, t: dict, bid: float, now: datetime) -> bool:
+        """강제 청산 시각이 됐는데 아직 오르는 중이면 True (그동안 안 판다).
+
+        오르는 중 = 현재 호가가 진입가 위이고, 보유 중 고점에서 deadline_extend_dd_pct % 안이며,
+        최근 10분 전 종가보다 높다. 하나라도 깨지면 바로 False → 강제 청산. 기한 뒤 최대 deadline_extend_hours 까지만."""
+        hours = getattr(self.tcfg, "deadline_extend_hours", 0) or 0
+        entry = t.get("entry_price") or 0
+        if hours <= 0 or bid <= 0 or not entry or bid <= entry:
+            return False
+        dl = datetime.fromisoformat(t["deadline"])
+        if now >= dl + timedelta(hours=hours):
+            return False
+        hw = max(t.get("high_water") or 0, bid)
+        if bid < hw * (1 - getattr(self.tcfg, "deadline_extend_dd_pct", 3.0) / 100):
+            return False
+        q = getattr(self.mv, "q", None)
+        if q is None:
+            return False
+        try:
+            rows = q("SELECT close FROM bars_1m WHERE symbol=? AND ts<=? ORDER BY ts DESC LIMIT 11",
+                     (t["symbol"], self.mv._asof()))
+        except Exception:
+            return False
+        if len(rows) < 11 or not rows[10][0]:
+            return False
+        return bid > rows[10][0]
+
     def _exit_reason(self, t: dict, bid: float, now: datetime, session: str) -> tuple[str, bool, int] | None:
         """(사유, 공격적 매도 여부, 수량). 수량은 보통 남은 전량, 분할 익절이면 일부."""
         left = t["remaining"]
-        if now >= datetime.fromisoformat(t["deadline"]):
-            return "강제 청산 시각", True, left
+        swing = getattr(self.strategies.get(t["strategy"]), "SWING", False)
+        extend = False
+        if not swing and now >= datetime.fromisoformat(t["deadline"]):
+            extend = self._deadline_extend(t, bid, now)
+            if not extend:
+                return "강제 청산 시각", True, left
         bad = self._bad_news(t)
         if bad:
             return bad, True, left
         scaled, trail = bool(t.get("scaled")), t.get("trail_pct") or 0
         if bid > 0 and bid <= t["stop"] and not self._near_session_transition(now, t["trade_date"]):
             return ("본전 손절" if scaled else "손절"), True, left
-        if getattr(self.strategies.get(t["strategy"]), "SWING", False):
-            # 하루 넘게 들고 가는 전략(wave2_b1): 손절·익절·보유 기한만 본다
-            # (장중 단타용 트레일링·변동없음·던지기·아침 전량 정리는 검증 조건과 달라서 제외)
+        if extend:                                     # 상승 추세라 기한을 넘겨 들고 감 — 추세가 꺾이면 위에서 강제 청산
             if bid > 0 and t["target"] and bid >= t["target"]:
                 return "익절", False, left
             return None
-        th = getattr(self.tcfg, "trail_from_high_pct", 0) or 0
+        if swing:
+            # 하루 넘게 들고 가는 전략(wave2_b1·M1·A1·D1): 손절·익절·고점 대비 트레일링만 본다 (보유 기한 강제청산 없음 — 2026-11-30)
+            # (장중 단타용 변동없음·던지기·아침 전량 정리는 검증 조건과 달라서 제외. 전략이 직접 켠 고점 대비 트레일링만 본다)
+            sp0 = getattr(self.strategies.get(t["strategy"]), "p", None) or {}
+            th0 = sp0.get("trail_from_high_pct") or getattr(self.tcfg, "trail_from_high_pct", 0) or 0
+            if bid > 0 and th0 and (t.get("entry_price") or 0):
+                hw0 = max(t.get("high_water") or 0, bid)
+                if hw0 >= t["entry_price"] * (1 + (sp0.get("trail_min_gain_pct", getattr(self.tcfg, "trail_min_gain_pct", 0)) or 0) / 100) and bid <= hw0 * (1 - th0 / 100):
+                    return f"고점 대비 −{th0:g}% 익절", False, left
+            if bid > 0 and t["target"] and bid >= t["target"]:
+                return "익절", False, left
+            return None
+        sp = getattr(self.strategies.get(t["strategy"]), "p", None) or {}
+        th = sp.get("trail_from_high_pct") or getattr(self.tcfg, "trail_from_high_pct", 0) or 0
         if bid > 0 and th and (t.get("entry_price") or 0):
             hw = max(t.get("high_water") or 0, bid)
-            min_gain = getattr(self.tcfg, "trail_min_gain_pct", 0) or 0
+            min_gain = sp.get("trail_min_gain_pct", getattr(self.tcfg, "trail_min_gain_pct", 0)) or 0
             armed = hw >= t["entry_price"] * (1 + min_gain / 100)
             if armed and bid <= hw * (1 - th / 100):
                 return f"고점 대비 −{th:g}% 익절", False, left
@@ -859,7 +901,8 @@ class Trader:
             if fail and now < fail[1] and not force_reason:
                 continue                     # 매도가 계속 거부되면 잠시 쉬었다가 (주문 도배 방지)
             late = (now - datetime.fromisoformat(t["deadline"])).total_seconds() / 60
-            if late > self.tcfg.stale_alert_minutes and t["id"] not in self._stale_alerted:
+            ext_min = (getattr(self.tcfg, "deadline_extend_hours", 0) or 0) * 60      # 상승 추세로 일부러 들고 가는 동안은 '지연' 아님
+            if late > self.tcfg.stale_alert_minutes + ext_min and t["id"] not in self._stale_alerted:
                 self._stale_alerted.add(t["id"])
                 self.notifier.send(msg.warn(f"청산 지연 · {t['symbol']}",
                                             f"강제 청산 시각이 {late:.0f}분 지났는데 {t['remaining']}주 남음 (호가 없음·거래정지 가능성)",
@@ -1098,7 +1141,7 @@ class Trader:
                 continue
             if getattr(self.tcfg, "signal_alerts", True):
                 self.notifier.send(msg.signal(p.strategy, p.symbol, p.price, p.reason, session, p.score,
-                                              name=self._name(p.symbol)),
+                                              name=self._name(p.symbol), flow=(p.context or {}).get("flow_text")),
                                    key=f"sig-{p.strategy}-{p.symbol}", every=self.tcfg.signal_alert_minutes * 60)
             order_price = None if p.strategy == "alert_limit" and p.context.get("entry_rule") == "market" else p.price
             tid = self.journal.open_trade(strategy=p.strategy, symbol=p.symbol, trade_date=str(trade_date),

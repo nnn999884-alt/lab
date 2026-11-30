@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import queue
 import threading
+import re
 import time
 from pathlib import Path
 
@@ -49,6 +50,7 @@ class Notifier:
         self.tg_token, self.tg_chat = telegram_token, str(telegram_chat or "")
         self.clock = clock
         self._last: dict[str, float] = {}
+        self.lat = {"n": 0, "slow": 0, "max_total": 0.0, "max_wait": 0.0, "retries": 0, "failed": 0}   # 전송 지연 통계
         self._q: queue.Queue | None = None
         if background and (self.url or self.tg_token):
             self._q = queue.Queue(maxsize=200)
@@ -74,7 +76,7 @@ class Notifier:
             self._deliver(item)
         else:
             try:
-                self._q.put_nowait(item)
+                self._q.put_nowait((item, time.monotonic()))        # 큐에 넣은 시각 — 전송까지 몇 초 걸렸는지 재려고
             except queue.Full:
                 log.warning("알림 대기열이 가득 참 → 버림 (다음 호출에 다시 시도): %s", text)
                 return
@@ -83,7 +85,56 @@ class Notifier:
 
     def _worker(self) -> None:
         while True:
-            self._deliver(self._q.get())
+            item, queued = self._q.get()
+            start = time.monotonic()
+            try:
+                self._deliver(item)
+            finally:
+                self._record_latency(queued, start, self._q.qsize())
+
+    def _record_latency(self, queued: float, start: float, backlog: int = 0) -> None:
+        """알림이 만들어져 큐에 들어간 뒤 실제 전송이 끝날 때까지 (대기 + 전송). 몰려서 오는 원인을 숫자로 보려는 기록."""
+        end = time.monotonic()
+        wait, total = start - queued, end - queued
+        L = self.lat
+        L["n"] += 1
+        L["max_total"] = max(L["max_total"], total)
+        L["max_wait"] = max(L["max_wait"], wait)
+        if total >= 5:
+            L["slow"] += 1
+            log.warning("알림 전송 지연 %.1f초 (큐 대기 %.1f초 + 전송 %.1f초, 뒤에 %d건 대기)", total, wait, end - start, backlog)
+
+    def latency_summary(self) -> str:
+        L = self.lat
+        return (f"알림 전송 {L['n']}건 · 5초↑ 지연 {L['slow']}건 · 최대 {L['max_total']:.1f}초(대기 {L['max_wait']:.1f}초) "
+                f"· 재시도 {L['retries']}회 · 실패 {L['failed']}건")
+
+    def _post_tg(self, body: dict) -> bool:
+        """텔레그램 전송 — 타임아웃·5xx·429 는 최대 2번 다시 보낸다 (예전엔 한 번 실패하면 그 알림이 사라졌다)."""
+        url = TG.format(token=self.tg_token, method="sendMessage")
+        self._last_status = None
+        for attempt in range(3):
+            wait = 1.0 * (attempt + 1)
+            try:
+                r = requests.post(url, json=body, timeout=10)
+                self._last_status = r.status_code
+                if r.status_code < 400:
+                    return True
+                log.warning("텔레그램 알림 실패: HTTP %s %s", r.status_code, _desc(r))
+                if r.status_code == 429:
+                    try:
+                        wait = min(float(r.json().get("parameters", {}).get("retry_after", wait)), 10.0)
+                    except (ValueError, TypeError, AttributeError):
+                        pass
+                elif r.status_code < 500:
+                    break                           # 400·401 등은 다시 보내도 같다 (토큰·chat id 문제)
+            except requests.RequestException as e:
+                log.warning("텔레그램 알림 실패: %s", redact(str(e), self.tg_token))
+            if attempt < 2:
+                self.lat["retries"] += 1
+                time.sleep(wait)
+        self.lat["failed"] += 1
+        return False
 
     def _deliver(self, item) -> None:
         # buttons: [[{"text": "...", "url": "..."} | {"text": "...", "copy_text": {"text": "..."}}]] (텔레그램 인라인 버튼)
@@ -101,15 +152,22 @@ class Notifier:
             parts = chunks(text, 4000)
             for k, part in enumerate(parts):
                 try:
-                    body = {"chat_id": self.tg_chat, "text": part, "disable_web_page_preview": True}
+                    body = {"chat_id": self.tg_chat, "text": tg_html(part), "parse_mode": "HTML",
+                            "disable_web_page_preview": True}
                     if buttons and k == len(parts) - 1:
                         body["reply_markup"] = {"inline_keyboard": buttons}
-                    r = requests.post(TG.format(token=self.tg_token, method="sendMessage"), json=body, timeout=10)
-                    if r.status_code >= 400:
-                        # 401 = 토큰 틀림, 400 chat not found = chat id 틀림 또는 봇에게 먼저 말을 안 걸었음
-                        log.warning("텔레그램 알림 실패: HTTP %s %s", r.status_code, _desc(r))
-                except requests.RequestException as e:
+                    if not self._post_tg(body) and self._last_status == 400:   # 서식(HTML) 오류면 서식 없이 한 번 더
+                        body.update(text=part.replace("**", ""))
+                        body.pop("parse_mode", None)
+                        self._post_tg(body)       # 401 = 토큰 틀림, 400 chat not found = chat id 틀림 또는 봇에게 먼저 말을 안 걸었음
+                except Exception as e:
                     log.warning("텔레그램 알림 실패: %s", redact(str(e), self.tg_token))
+
+
+def tg_html(text: str) -> str:
+    """텔레그램 HTML 모드용: <, >, & 를 막고 **굵게** 만 <b> 로 바꾼다."""
+    import html
+    return re.sub(r"\*\*([^*\n]+?)\*\*", r"<b>\1</b>", html.escape(text, quote=False))
 
 
 def _desc(r) -> str:

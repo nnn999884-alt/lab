@@ -69,9 +69,10 @@ def _held(t: dict) -> str | None:
 
 
 def info_block(stats: dict | None = None, brief: dict | None = None, reason: str | None = None) -> list[str]:
-    """알림에 붙는 종목 정보. 한 줄 = 한 주제로 나눠서, 필요한 건 다 보이게 (휴대폰에서도 라벨만 보고 읽힌다).
+    """알림에 붙는 종목 정보. 섹션 제목 + '• 라벨 : 값' 한 줄씩 (휴대폰에서 줄이 꺾이지 않게).
     stats: MarketView.day_stats, brief: brief.brief(+with_filings)."""
     s, b, L = stats or {}, brief or {}, []
+    flow, risk = [], []
     if s:
         part = [x for x in (
             pct(s["change_pct"]) if s.get("change_pct") is not None else None,
@@ -79,17 +80,17 @@ def info_block(stats: dict | None = None, brief: dict | None = None, reason: str
             money_s(s.get("dollar")) if s.get("dollar") else None,
             f"평소 {s['vol_ratio']:.1f}배" if s.get("vol_ratio") else None) if x]
         if part:
-            L.append("📊 오늘 " + " · ".join(part))
+            flow.append("• **오늘** : " + " · ".join(part))
         chart = [x for x in (
             f"30일 {pct(s['ret_30'])}" if s.get("ret_30") is not None else None,
             f"60일 고점 대비 {pct(s['dd_60'])}" if s.get("dd_60") is not None else None,
             f"변동폭 {s['range_30']:.0f}%" if s.get("range_30") is not None else None) if x]
         if chart:
-            L.append("📉 " + " · ".join(chart))
+            flow.append("• **위치** : " + " · ".join(chart))
     sh, bo = b.get("short") or {}, b.get("borrow")
     part = []
     if sh.get("ratio") is not None:
-        part.append(f"공매도 오늘 {sh['ratio'] * 100:.0f}%")
+        part.append(f"{sh['ratio'] * 100:.0f}%")
     if bo:
         part.append(f"대차 {bo['fee_rate']:.0f}%" + (f" ({qty_s(bo['available'])}주)" if bo.get("available") else ""))
     if b.get("ssr"):
@@ -97,7 +98,7 @@ def info_block(stats: dict | None = None, brief: dict | None = None, reason: str
     if b.get("reg_sho"):
         part.append("RegSHO")
     if part:
-        L.append("🩳 " + " · ".join(part))
+        flow.append("• **공매도** : " + " · ".join(part))
     f = b.get("filings") or {}
     part = []
     if f.get("dilution_score") is not None:
@@ -105,13 +106,17 @@ def info_block(stats: dict | None = None, brief: dict | None = None, reason: str
     if f.get("motives"):
         part.append("동기: " + ", ".join(m["label"] for m in f["motives"][:3]))
     if part:
-        L.append("💧 " + " · ".join(part))
+        risk.append("• **희석** : " + " · ".join(part))
     evs = [e for e in b.get("events") or [] if e.get("summary") or e.get("title")][:2]
     for ev in evs:
-        L.append(f"📰 {ev['ts'][5:10]} " + (ev.get("summary") or ev.get("title") or "")[:120])
+        risk.append(f"• {ev['ts'][5:10]} " + (ev.get("summary") or ev.get("title") or "")[:120])
+    if flow:
+        L += ["", "📊 **수급 & 위치**"] + flow
+    if risk:
+        L += ["", "⚠️ **이슈**"] + risk
     if reason:
-        L.append(f"💬 {reason[:140]}")
-    return ([""] + L) if L else []
+        L += ["", f"💬 {reason[:140]}"]
+    return L
 
 
 def buy_filled(t: dict, qty: int, price: float, session: str, info: list[str] | None = None, name: str | None = None,
@@ -120,17 +125,14 @@ def buy_filled(t: dict, qty: int, price: float, session: str, info: list[str] | 
     planned = planned if planned is not None else total
     head = f"🟢 {sym_s(t['symbol'], name)} 매수" + (" 중" if total < planned else "")
     lines = [head + (f" · {total}/{planned}주" if total < planned else ""),
-             f"{px(price)} · {total}주 · 총 {usd(total * price)} · {_sess(session)}"]
+             f"**{px(price)}** × {total}주 = **{usd(total * price)}** ({_sess(session)})"]
     if t.get("target") or t.get("stop"):
-        lines += ["", "🎯 익절·손절"]
+        lines += ["", "🎯 **목표 & 손절**"]
         if t.get("target"):
-            lines.append(f"익절 {px(t['target'])} ({pct((t['target'] / price - 1) * 100)})")
+            lines.append(f"• **익절** : {px(t['target'])} ({pct((t['target'] / price - 1) * 100)})")
         if t.get("stop"):
-            lines.append(f"손절 {px(t['stop'])} ({pct((t['stop'] / price - 1) * 100)})")
-    entry = f"{_strat(t)}/{_sess(session)}"
-    if t.get("reason"):
-        entry += f" · {t['reason'][:60]}"
-    lines += ["", "🧭 진입", entry]
+            lines.append(f"• **손절** : {px(t['stop'])} ({pct((t['stop'] / price - 1) * 100)})")
+    lines += ["", "🧭 **진입 사유**", f"• {_strat(t)} / {_sess(session)}" + (f" · {t['reason'][:100]}" if t.get("reason") else "")]
     return "\n".join(lines + (info or []))
 
 
@@ -190,12 +192,14 @@ def with_link(text: str, link: str | None) -> str:
     return f"{text}\n\n📊 대시보드: {link}" if link else text
 
 def signal(strategy: str, symbol: str, price: float, reason: str, session: str, score: float | None = None,
-           name: str | None = None) -> str:
+           name: str | None = None, flow: str | None = None) -> str:
     """수급 신호 알림 — 주문 직전에 '지금 이 종목이 잡혔다'를 실시간으로 보낸다."""
     lines = [f"⚡ 수급 신호 · {sym_s(symbol, name)}",
              f"💵 {px(price)} · {_sess(session)} · {_strat({'strategy': strategy})}"]
     if reason:
         lines.append(f"💬 {reason[:140]}")
     if score is not None:
-        lines.append(f"점수 {score:.0f}")
+        lines.append(f"수급 점수 {score:.0f}/100" if flow else f"점수 {score:.0f}")
+    if flow:
+        lines.append(f"📊 {flow}")
     return "\n".join(lines)

@@ -61,6 +61,7 @@ button{font:inherit;color:inherit;cursor:pointer;border:0;background:none}
 .pbar{height:6px;border-radius:3px;background:var(--line);margin-top:7px;overflow:hidden}
 .pbar i{display:block;height:100%;background:linear-gradient(90deg,var(--down),var(--up))}
 .psc{display:flex;justify-content:space-between;font-size:10px;color:var(--ink3);margin-top:3px}
+.posl{display:flex;flex-wrap:wrap;gap:2px 8px;align-items:baseline}.posl .lab{flex-basis:100%;margin-left:0;font-size:10px;white-space:nowrap;letter-spacing:-.2px}.posw{color:var(--ink2);text-align:left}.tile.weak{opacity:.6}.wk{font-style:normal;font-size:10px;color:var(--ink3);margin-left:6px;font-weight:400}.poswl{display:flex;flex-direction:column;gap:6px;width:100%}.poswl[hidden]{display:none}
 /* 테이프 */
 .tape{overflow:hidden}
 .tape .list{overflow:auto;padding:0 12px 14px 22px;position:relative;flex:1;min-height:0}
@@ -486,11 +487,13 @@ async function loadOv(){
   $("ring2").textContent=done.length?`${win}적중 · ${done.length-win}손절 (알림 ${det.rows.length}건)`:"집계 중";
   // 보유
   const pb=$("pos");pb.replaceChildren();
-  pos.forEach(x=>{const c=mk("button","posc");const r=x.unrealized_pct;
-    const h=mk("div","ph");h.append(mk("b",null,x.symbol),mk("span","mono "+tone(r),fpct(r)),mk("span","lab mono",`${fpx(x.entry_price)} → ${fpx(x.last)}`));c.appendChild(h);
-    if(x.stop&&x.target&&x.last){const b=mk("div","pbar"),i=mk("i");i.style.width=Math.max(0,Math.min(1,(x.last-x.stop)/(x.target-x.stop)))*100+"%";b.appendChild(i);c.appendChild(b);
-      const sc=mk("div","psc");sc.append(mk("span",null,"손절 "+fpx(x.stop)),mk("span",null,"익절 "+fpx(x.target)));c.appendChild(sc)}
+  const held=pos.filter(x=>x.entry_price&&x.qty>0),wait=pos.filter(x=>!(x.entry_price&&x.qty>0));
+  held.forEach(x=>{const c=mk("button","posc posl");const r=x.unrealized_pct;      // 보유: 한 줄 (종목 · 수익률 · 손절/익절)
+    c.append(mk("b",null,x.symbol),mk("span","mono "+tone(r),fpct(r)),mk("span","lab mono",`손절 ${fpx(x.stop)} · 익절 ${fpx(x.target)}`));
     c.onclick=()=>pick(x.symbol);pb.appendChild(c)});
+  if(wait.length){const w=mk("button","posc posw",`대기 ${wait.length}건 ▸`),box=mk("div","poswl");box.hidden=true;   // 대기 주문: 기본 접힘
+    wait.forEach(x=>{const c=mk("button","posc posl");c.append(mk("b",null,x.symbol),mk("span","lab mono",x.last?`현재 ${fpx(x.last)}`:""));c.onclick=()=>pick(x.symbol);box.appendChild(c)});
+    w.onclick=()=>{box.hidden=!box.hidden;w.textContent=`대기 ${wait.length}건 ${box.hidden?"▸":"▾"}`};pb.append(w,box)}
   if(!pos.length)pb.appendChild(mk("span","mut","보유·대기 없음"));
 }
 
@@ -523,15 +526,17 @@ const impOf=r=>(r.score||0)+(r.tier||0)*1.5+((r.moving||(r.live||[]).length)?2:0
 const freshFlow=r=>r.flow_ts&&Date.now()-Date.parse(r.flow_ts)<60000;
 const freshMetric=r=>r.ts&&Date.now()-Date.parse(r.ts)<180000;
 function topFlowFour(rows){
-  const rising=rows.filter(r=>r.live_m?.ret15==null||r.live_m.ret15>=0);
-  const live=rising.filter(r=>freshFlow(r)&&!r.halted&&(r.dollar_1m||0)>=10000);
-  const amounts=live.map(r=>r.dollar_1m||0),turns=live.filter(r=>r.turnover_1m!=null&&!r.shares_suspect).map(r=>r.turnover_1m);
-  const rank=(v,values)=>1+values.filter(x=>x>v).length;
-  live.sort((a,b)=>{
-    const score=r=>rank(r.dollar_1m||0,amounts)+(r.turnover_1m!=null&&!r.shares_suspect?rank(r.turnover_1m,turns):live.length+1);
-    return score(a)-score(b)||(b.dollar_1m||0)-(a.dollar_1m||0)||(b.turnover_1m||0)-(a.turnover_1m||0);
-  });
-  return live.slice(0,4);
+  const T=rows.find(r=>r.top_min_dollar!=null)?.top_min_dollar??10000;      // 세션별 최소 1분 거래대금 (서버 설정 top_min_dollar_1m)
+  const rising=rows.filter(r=>!r.halted&&(r.live_m?.ret15==null||r.live_m.ret15>=0));
+  const order=list=>{      // 1분 거래대금 순위 + 1분 회전율 순위 합이 낮은 순
+    const amounts=list.map(r=>r.dollar_1m||0),turns=list.filter(r=>r.turnover_1m!=null&&!r.shares_suspect).map(r=>r.turnover_1m);
+    const rank=(v,values)=>1+values.filter(x=>x>v).length;
+    const score=r=>rank(r.dollar_1m||0,amounts)+(r.turnover_1m!=null&&!r.shares_suspect?rank(r.turnover_1m,turns):list.length+1);
+    return list.slice().sort((a,b)=>score(a)-score(b)||(b.dollar_1m||0)-(a.dollar_1m||0)||(b.turnover_1m||0)-(a.turnover_1m||0));
+  };
+  const strong=order(rising.filter(r=>freshFlow(r)&&(r.dollar_1m||0)>=T)).slice(0,4);
+  const weak=order(rising.filter(r=>!strong.includes(r)&&(r.dollar_1m||0)>0)).slice(0,4-strong.length);   // 기준 미달이어도 그 순간 상위로 빈칸을 채움 (흐리게)
+  return {strong,weak,min:T};
 }
 function drawBoard(){
   const box=$("tiles");box.replaceChildren();
@@ -540,16 +545,17 @@ function drawBoard(){
   if(bf==="top")rows=rows.filter(r=>(r.tier||0)>=2);
   if(bf==="new")rows=rows.filter(r=>r.new);
   if(!rows.length){box.appendChild(mk("div","empty","해당 종목 없음"));return}
-  const top=topFlowFour(rows),topSet=new Set(top.map(r=>r.symbol)),rest=rows.filter(r=>!topSet.has(r.symbol)).slice(0,48);
+  const tf=topFlowFour(rows),top=[...tf.strong,...tf.weak],weakSet=new Set(tf.weak),topSet=new Set(top.map(r=>r.symbol)),rest=rows.filter(r=>!topSet.has(r.symbol)).slice(0,48);
   const sec=(a,b)=>{const d=mk("div","sec");d.append(mk("b",null,a),b);return d};
-  box.appendChild(sec("우선 확인","최근 15분 하락 종목 제외"));
+  box.appendChild(sec("우선 확인","최근 15분 하락 종목 제외"+(tf.weak.length?" · 흐린 칸은 1분 $"+Math.round(tf.min).toLocaleString()+" 미달":"")));
   const fo=mk("div","focus");box.appendChild(fo);
   if(!top.length)fo.appendChild(mk("div","empty","현재 거래대금·회전율 조건을 채운 종목 없음"));
   top.forEach(r=>{
     const chg=r.now?r.now.chg:null,px=r.now?r.now.price:null,live=r.moving||(r.live||[]).length;
     const t=mk("button","tile f"+(live?" live":"")+(sel===r.symbol?" sel":""));t.style.setProperty("--c",heat(chg));t.dataset.s=r.symbol;
     const r1=mk("div","r1"),l=mk("div"),p=mk("div","px");
-    const sy=mk("div","sy",r.symbol);l.append(sy,mk("div","nm",r.name||""));
+    const sy=mk("div","sy",r.symbol);if(weakSet.has(r)){t.classList.add("weak");sy.appendChild(mk("em","wk","기준 미달"))}
+    l.append(sy,mk("div","nm",r.name||""));
     p.append(mk("b",null,"$"+fpx(px)),mk("span",tone(chg),fpct(chg)));r1.append(l,p);
     const im=mk("div","imp");const bar=mk("div","gbar"),i=mk("i");i.style.width=Math.min(100,(r.score||0)/9*100)+"%";bar.appendChild(i);
     im.append(bar,(()=>{const e=mk("em",null,(r.score||0)+"점");return e})());
@@ -656,7 +662,7 @@ async function pick(sym){
   const bk=mk("button","chipbtn","← 봇 현황으로");bk.style.marginTop="14px";bk.onclick=showHome;b.appendChild(bk);
 }
 
-const STRAT_KO = { runner_overnight: "러너 오버나이트", dilution_catalyst: "희석 촉매", day_ignition: "데이 점화", day_dip: "급락 반등", regular_momentum: "정규장 모멘텀", scalp: "플래시 스캘프", steady_trend: "매집 스텝업", squeeze: "공매도 스퀴즈", news: "뉴스 단타", session_gap: "데이-프리 가격차", accumulation: "매집 포착", reversal: "역추세 반등", pullback: "눌림 매수", rebound: "역추세 반등", surge: "급등 추격", pump: "급등 눌림", vpull: "가상 눌림", alert_limit: "A1 알림 지정가", model_pick: "M1 데이마켓" };
+const STRAT_KO = { runner_overnight: "러너 오버나이트", dilution_catalyst: "희석 촉매", day_ignition: "데이 점화", day_dip: "급락 반등", regular_momentum: "정규장 모멘텀", scalp: "플래시 스캘프", steady_trend: "매집 스텝업", squeeze: "공매도 스퀴즈", news: "뉴스 단타", session_gap: "데이-프리 가격차", accumulation: "매집 포착", reversal: "역추세 반등", pullback: "눌림 매수", rebound: "역추세 반등", surge: "급등 추격", pump: "급등 눌림", vpull: "가상 눌림", alert_limit: "A1 알림 지정가", deep_limit: "D1 깊은 눌림 지정가", model_pick: "M1 데이마켓", breakout_mimic: "B1 고점 돌파(외부 재현)" };
 const EVENT_KO = { ATM_TERMINATED: "ATM 종료", OFFERING_TERMINATED: "공모 철회", REGISTRATION_WITHDRAWN: "증자 등록 철회", BUYBACK: "자사주 매입",
   COMPLIANCE_REGAINED: "상장 요건 회복", MATERIAL_CONTRACT: "중요 계약", ATM_NEW: "ATM 신규", REGISTERED_DIRECT: "등록 직접 공모",
   PUBLIC_OFFERING: "공모", PRIVATE_PLACEMENT: "사모", SECURITIES_PURCHASE_AGREEMENT: "증권매매계약", EQUITY_LINE: "주식 매수 약정",

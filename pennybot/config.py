@@ -224,6 +224,8 @@ class TradingConfig:
     hard_halt_resume_minutes: int = 3
     stale_exit_hours: float = 3.0        # 체결가가 이 시간 동안 stale_move_pct 넘게 안 움직이면 '변동없음'으로 청산
     stale_move_pct: float = 1.0          # 이 % 안에서만 움직였으면 '변동없음'으로 친다
+    deadline_extend_hours: float = 4.0   # 11/27: 강제 청산 시각에 상승 추세면 이 시간까지 더 들고 간다 (0 = 끔)
+    deadline_extend_dd_pct: float = 3.0  # 상승 추세 판정: 고점 대비 이 % 넘게 밀리면 추세 끝
     dump_min_dd_pct: float = 3.0         # '하락'으로 볼 최소 낙폭(고점 대비 %). 이보다 덜 밀리면 횡보로 보고 청산 안 함
     dump_vol_x: float = 2.0              # 최근 5분 평균 거래량 / 직전 60분 평균 — 이 배 이상이어야 '물량 던지기'
     dump_dollar_x: float = 2.0           # 최근 5분 평균 거래대금 / 직전 60분 평균 — 거래량과 함께 봐야 진짜 던지기
@@ -384,16 +386,34 @@ class TradingConfig:
         # 수익 검증이 아니라 모의로 쌓아 보려는 것이라 예산 작게. 매매 가격대($0.5~$5) 안의 알림만.
         "alert_limit": {"enabled": False, "budget_pct": 0.10, "max_positions": 0, "sizing_slots": 3,
                         "entry_ttl_seconds": 180, "sessions": ["DAY", "PRE", "REGULAR", "AFTER"],
-                        "hold_until_session_end": ["DAY"],
+                        "hold_until_session_end": ["DAY", "PRE", "AFTER"],
                         "entry_reprice": False, "min_price": 0.5, "max_price": 15.0, "hold_hours": 5,
                         "market_alert_kinds": ["early20", "reaccel"], "market_max_spread_pct": 2.0,
                         "market_max_chase_pct": 1.0, "market_max_drop_pct": 1.0,
                         "take_profit_pct": 30.0, "stop_loss_pct": 30.0,
-                        "stop_loss_pct_override": 0.0, "take_profit_pct_override": 0.0, "gap_risk_pct": 30.0},
-        "model_pick": {"enabled": False, "budget_pct": 0.10, "max_positions": 3,
-                       "signal_ttl_seconds": 600, "entry_ttl_seconds": 180, "entry_reprice": False, "hold_hours": 5,
-                       "max_chase_pct": 2.0, "take_profit_pct": 20.0, "stop_loss_pct": 15.0,
-                       "stop_loss_pct_override": 0.0, "take_profit_pct_override": 0.0, "gap_risk_pct": 15.0},
+                        "stop_loss_pct_override": 0.0, "take_profit_pct_override": 0.0, "gap_risk_pct": 30.0,
+                        "trail_from_high_pct": 5.0, "trail_min_gain_pct": 5.0},
+        # 2026-11-28 D1 깊은 눌림: 수집기 가상 전략 D1 이 '고점 −30% 도달' 신호를 내면 다른 모의 전략처럼 그때 호가로 지정가 매수(3분) →
+        # 익절 +30% · 손절 −10% · 체결 2시간 뒤 정리. 이미 신호 가격보다 max_chase_pct 넘게 반등했으면 안 산다.
+        "deep_limit": {"enabled": False, "budget_pct": 0.10, "max_positions": 0, "sizing_slots": 3,
+                       "entry_ttl_seconds": 180, "sessions": ["DAY", "PRE", "REGULAR", "AFTER"],
+                       "entry_reprice": False, "min_price": 0.01, "max_price": 15.0, "hold_hours": 2, "max_chase_pct": 10.0,
+                       "take_profit_pct": 30.0, "stop_loss_pct": 10.0,
+                       "stop_loss_pct_override": 0.0, "take_profit_pct_override": 0.0, "gap_risk_pct": 10.0,
+                       "trail_from_high_pct": 5.0, "trail_min_gain_pct": 5.0},
+        # 2026-11-30 B1 고점 돌파(외부 신호 재현): 수집기 신호(precursor.breakout_signal, 새 고점+거래대금 급증+시총 $30M↑) 전용 —
+        # A1(우리 알림 전체에 적용하는 공통 재현)과 신호도 매수·매도 조건도 엄연히 다른 전략. 신호가 −5% 지정가 3분 →
+        # 익절 +30%·손절 −30%·2시간 뒤 무조건 정리(SWING 아님 — A1·D1·M1 과 달리 보유기한을 그대로 강제 청산한다, 그 봇도 그렇게 함).
+        "breakout_mimic": {"enabled": False, "budget_pct": 0.10, "max_positions": 0, "sizing_slots": 3,
+                           "entry_ttl_seconds": 180, "sessions": ["DAY", "PRE", "REGULAR", "AFTER"],
+                           "entry_reprice": False, "min_price": 0.5, "max_price": 15.0, "hold_hours": 2,
+                           "take_profit_pct": 30.0, "stop_loss_pct": 30.0,
+                           "stop_loss_pct_override": 0.0, "take_profit_pct_override": 0.0, "gap_risk_pct": 30.0},
+        "model_pick": {"enabled": False, "budget_pct": 0.10, "max_positions": 0, "sizing_slots": 3,
+                       "signal_ttl_seconds": 600, "entry_ttl_seconds": 180, "hold_until_session_end": ["DAY"],
+                       "entry_reprice": False, "hold_hours": 5, "max_chase_pct": 2.0, "take_profit_pct": 20.0, "stop_loss_pct": 15.0,
+                       "stop_loss_pct_override": 0.0, "take_profit_pct_override": 0.0, "gap_risk_pct": 15.0,
+                       "trail_from_high_pct": 5.0, "trail_min_gain_pct": 5.0},
         "day_handoff": {"enabled": False, "budget_pct": 0.10, "max_positions": 2,
                         "late_window_minutes": 120, "min_vol_ratio": 5.0, "min_dollar": 5e5,
                         "entry_discount_pct": 0.5, "stop_loss_pct_override": 0.0,

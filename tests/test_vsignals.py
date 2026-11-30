@@ -35,7 +35,7 @@ def test_a1_new_signal_uses_three_percent_limit(tmp_path):
     col.cfg.vsignal_strategies.append("A1")
     col._settings = SimpleNamespace(get=lambda: {"strategies": {"A1": True}})
     col.c = SimpleNamespace(quote_now=lambda sym, ttl=2.0: {"price": 1.0})
-    col.cal = SimpleNamespace(classify=lambda now: (None, "PRE"))
+    col.cal = SimpleNamespace(classify=lambda now: (None, "REGULAR"))
     col._a1_order(T0, "PENX", "burst", st)
     entry, reason = st.query("SELECT entry, reason FROM vsignals WHERE strat='A1'")[0]
     assert abs(entry - 0.97) < 1e-9
@@ -128,7 +128,8 @@ def test_strategy_plans():
     assert s2["fill_k"] == 3 and abs(s2["fill_px"] - 1.005) < 1e-9
     t_reg = datetime(2026, 10, 23, 14, 0, tzinfo=timezone.utc)            # 10:00 ET 정규장 신호 → 아무도 안 삼
     reg = [((t_reg + timedelta(minutes=k)).isoformat(), x, x, x, x, 1e5) for k, x in enumerate(px)]
-    assert all(plan(reg, 0.9, None, st) is None for st in STRATEGIES.values())
+    assert all(plan(reg, 0.9, None, st) is None for k, st in STRATEGIES.items() if k != "D1")   # D1(모든 세션)은 정규장 신호도 본다
+    assert plan(reg, 0.9, None, STRATEGIES["D1"]) is not None
     assert plan(bars_of(px, vol=1000.0), 0.9, None, STRATEGIES["S1"]) is None          # 1분 $1천 → 신호 없음
     assert plan(bars_of(px, vol=1000.0), 0.9, 1e5, STRATEGIES["S1"])["trig_k"] == 3    # 1분 회전율 1% → 신호
 

@@ -621,7 +621,7 @@ class Collector:
             self._depth_dump(sym, now, kind, store)
         (store or self.store).put_events([{"ts": iso(now), "symbol": sym, "kind": kind, "text": text, "value": value}])
         from ..alertperf import ALL_KINDS
-        if kind in ALL_KINDS:
+        if kind in ALL_KINDS and kind != "breakout":      # breakout 은 A1 이 아니라 전용 B1(_b1_order, 자기 신호)로 간다
             try:
                 self._a1_order(now, sym, kind, store or self.store)
             except Exception as e:                      # 가상 전략 실패가 알림·피드를 막지 않게
@@ -629,7 +629,7 @@ class Collector:
 
     def _a1_order(self, now: datetime, sym: str, kind: str, store) -> None:
         """전략A(알림 지정가): 종목·거래일마다 **첫 알림**의 가격보다 dip% 아래에 지정가, minutes 분 안에 닿지 않으면 취소.
-        체결·익절·손절·2시간 정리는 check_vsignals 가 한다. 매매 봇의 alert_limit 전략이 이 ORDER 행을 읽어 모의 주문을 낸다."""
+        체결·정리는 check_vsignals/_a1_tick 이 한다. 매매 봇의 alert_limit 전략이 이 ORDER 행을 읽어 모의 주문을 낸다."""
         from ..alertperf import LABELS, trade_day
         from ..vstrat import STRATEGIES
         st = STRATEGIES["A1"]
@@ -649,13 +649,40 @@ class Collector:
         session = self.cal.classify(now)[1]
         dip = st.get("dip_by_session", {}).get(session, st["dip"])      # 데이마켓은 −5% (얇은 시장이라 깊게 눌렸다 오름)
         limit = px * (1 - dip / 100)
-        reason = f"{LABELS.get(kind, kind)} 알림가 {px:.4g} → −{dip}% 지정가 {st['minutes']}분"
+        wait = f"{st['minutes']}분"
+        if session in st.get("hold_until_session_end", ()):                  # 세션이 끝나는 한국 시각까지 (예: 데이마켓 18:00)
+            end = self.cal.next_change(now)
+            if end:
+                wait = end.astimezone(timezone(timedelta(hours=9))).strftime("%H:%M") + "까지"
+        reason = f"{LABELS.get(kind, kind)} 알림가 {px:.4g} → −{dip}% 지정가 {wait}"
         with store.db:
             c = store.db.execute(
                 "INSERT INTO vsignals (symbol, d0, opened, session, entry, score, reason, status, high, low, last, tp, sl, strat) "
                 "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (sym, d0, iso(now), session, limit, 0, reason, "ORDER", limit, limit, px, st["tp"], st["sl"], "A1"))
         log.info("A1 알림 지정가 주문 %s $%.4g (알림가 %.4g)", sym, limit, px)      # 알림이 많아서 주문 메시지는 안 보냄 (체결·정리만)
+
+    def _b1_order(self, now: datetime, sym: str, price: float) -> None:
+        """B1(고점 돌파, 외부 신호 재현): 타봇 전용 신호(precursor.breakout_signal) 전용 — A1(우리 알림 전체 공통 재현)과
+        엄연히 다른 전략. 신호가 −5% 지정가 3분, 체결되면 익절 +30%·손절 −30%·2시간 뒤 무조건 정리. 그 봇 실제 규칙 그대로
+        (research/REPORT_타봇_신호_분석_1116.md §2~3), A1(SWING, 보유기한 무제한)과 달리 기한을 그대로 강제 청산한다."""
+        from ..alertperf import trade_day
+        from ..vstrat import STRATEGIES
+        st = STRATEGIES["B1"]
+        if "B1" not in self.cfg.vsignal_strategies or not self._settings.get()["strategies"].get("B1", True):
+            return
+        d0 = trade_day(now)
+        if self.store.query("SELECT 1 FROM vsignals WHERE symbol=? AND d0=? AND strat='B1'", (sym, d0)):
+            return
+        limit = price * (1 - st["dip"] / 100)
+        reason = f"고점 돌파 신호가 {price:.4g} → −{st['dip']}% 지정가 {st['minutes']}분"
+        with self.store.db:
+            self.store.db.execute(
+                "INSERT INTO vsignals (symbol, d0, opened, session, entry, score, reason, status, high, low, last, tp, sl, strat) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (sym, d0, iso(now), self.cal.classify(now)[1], limit, 0, reason, "ORDER", limit, limit, price,
+                 st["tp"], st["sl"], "B1"))
+        log.info("B1 돌파매수 주문 %s $%.4g (신호가 %.4g)", sym, limit, price)
 
     def poll_prices(self, now: datetime, trade_date, session: str) -> None:
         # '1분새 급등' 비교 기준 = 약 1분 전 가격 (조회 주기가 20초여도 1분 변화로 판단)
@@ -1630,6 +1657,27 @@ class Collector:
             out.append(r)
         return out
 
+    @staticmethod
+    def _worst_dilution(evs, today, price, fin, shares) -> float | None:
+        """공시 속 증자 한도(진행 중 ATM·주식 매수 약정·최근 공모)를 지금 가격으로 환산한 추가 주식 + 워런트 → 발행주식 대비 %.
+        단타맵 '최악이면 +2032%' 따라하기 (11/27). 금액은 공시 문구에서 읽은 가장 큰 달러 값이라 어림값이다."""
+        if not price or not shares or price <= 0 or shares <= 0:
+            return None
+        usd = 0.0
+        atm_at = None
+        for e in sorted(evs, key=lambda e: e.filed):
+            if e.kind == "ATM_NEW":
+                atm_at = e
+            elif e.kind == "ATM_TERMINATED":
+                atm_at = None
+        if atm_at and atm_at.amount:
+            usd += atm_at.amount
+        for e in evs:
+            if e.kind == "EQUITY_LINE" and e.amount and (today - e.filed).days <= 540:
+                usd += e.amount
+        extra = usd / price + float((fin or {}).get("warrants") or 0)
+        return extra / shares * 100 if extra else 0.0
+
     def build_stock_tags(self, d0, symbols: list[str], store=None) -> int:
         """ATM·워런트·공모·액면병합·상폐 통지·전환사채 태그 (SEC 공시 판정, 디스크 캐시라 두 번째부터 빠름)."""
         if not self.dilution:
@@ -1680,6 +1728,16 @@ class Collector:
                 info["reverse_split"] = rs.filed.isoformat()
             if recent_cur({"CONVERTIBLE"}, 180):
                 tags.append("전환사채")
+            splits = {e.filed for e in current if e.kind == "REVERSE_SPLIT" and (today - e.filed).days <= 365}
+            if len(splits) >= 2:
+                tags.append(f"병합 상습 {len(splits)}회(1년)")
+                info["reverse_split_n"] = len(splits)
+            sh_row = store.query("SELECT shares FROM stock_info WHERE symbol=?", (sym,))
+            worst = self._worst_dilution(evs, today, price, fin, sh_row[0][0] if sh_row and sh_row[0][0] else None)
+            if worst is not None and worst >= 50:
+                tags.append(f"희석 최악 발행주식의 +{worst:.0f}%")
+            if worst is not None:
+                info["worst_dilution_pct"] = round(worst)
             for m in ms:
                 if m.key == "delisting":
                     tags.append(m.label)
@@ -1779,6 +1837,22 @@ class Collector:
                                        + self._chase_line(self.store, sym, lv["metrics"].get("price")))
                 self._event(now, sym, "early20", f"🌙 {sym} 정규장 전 +20% 돌파 ({SESSION_KO.get(session, session)})",
                            lv["metrics"]["chg"])
+            if session in (PRE, REGULAR) and self._on("breakout"):
+                from ..precursor import breakout_signal
+                bo = breakout_signal(today, close, sh_)
+                if bo:
+                    from ..precursor import breakout_text
+                    if self.notifier:
+                        self._gsend(sym, bo["price"], breakout_text(sym, (self.universe.get(sym) or {}).get("name"),
+                                                     bo["price"], bo["chg"], bo["dv5"], bo["r15"], bo["mcap"],
+                                                     SESSION_KO.get(session, session)))
+                    self._event(now, sym, "breakout",
+                               f"🚀 {sym} 고점 돌파(외부 신호 재현, 시총 ${bo['mcap']/1e6:.0f}M, {SESSION_KO.get(session, session)})",
+                               bo["chg"])
+                    try:
+                        self._b1_order(now, sym, bo["price"])
+                    except Exception as e:                  # 가상 전략 실패가 알림·피드를 막지 않게
+                        log.debug("B1 주문 실패 %s: %s", sym, e)
             if session in (PRE, REGULAR):
                 self._early_watch(now, session, sym, score, today, shares.get(sym), start)
             # 알림 = 1분 거래(회전율 0.5%+ 또는 $5만+, +5%↑)가 처음 터진 그 분 (최근 3분 안 — 재시작 직후 지난 신호로 몰려 오지 않게).
@@ -1946,7 +2020,7 @@ class Collector:
         """급등 뒤 15% 눌렸다 10% 다시 오르고 최근 2분 거래가 붙으면 '🔁 재가속' (한 파동에 한 번, 20분 간격, 하루 5번까지).
         big300 비교(+20%대 그친 날 vs +300% 간 날): 그날 재가속이 거듭될수록 +300% 비율이 뚜렷이 올라가
         (1번째 18%·2번째 30%·3번째 44%·4번째 64%·5번째 77%, 기준 3.3%) 뒤쪽일수록 더 의미 있는 신호라 3번에서 끊지 않는다."""
-        from ..precursor import reaccel, reaccel_text
+        from ..precursor import REACCEL_DEEP_BOUNCE, REACCEL_DEEP_DROP, REACCEL_REPEAT_MIN_GAIN, reaccel, reaccel_text
         from ..trading.strategies import SESSION_KO
         if len(today) < 5:
             return False
@@ -1955,9 +2029,16 @@ class Collector:
             return False
         alerted = self._alerted(store, d0, sym, start)
         since = max([x for x in (start, alerted, evs[-1] if evs else None) if x])  # 직전 알림 뒤의 고점부터 다시 센다
-        r = reaccel(today, since)
+        r = reaccel(today, since) or reaccel(today, since, drop=REACCEL_DEEP_DROP, bounce=REACCEL_DEEP_BOUNCE)
         if not r:
             return False
+        lp = getattr(self, "_reaccel_px", None)
+        if lp is None:
+            lp = self._reaccel_px = {}
+        last_px = lp.get((d0, sym))
+        if last_px and r["price"] < last_px * (1 + REACCEL_REPEAT_MIN_GAIN / 100):
+            return False                                 # 같은 종목 재알림은 직전 재가속 알림가보다 3%↑일 때만 (반복 알림 합치기)
+        r["deep"] = r["drop"] <= -REACCEL_DEEP_DROP          # 깊게 눌렸다 반등 5% 만에 일찍 뜬 것 (또는 보통 조건이 깊은 눌림)
         last2 = today[-2:]
         d2, v2 = sum(b[4] * b[5] for b in last2), sum(b[5] for b in last2)
         if not (d2 >= 5e4 or (shares and v2 / shares * 100 >= 0.5)):
@@ -1965,6 +2046,7 @@ class Collector:
         n = len(evs) + 1
         self._event(now, sym, "reaccel", f"🔁 {sym} 재가속 {n}번째 (고점 ${r['high']:.4g} → {r['drop']:+.0f}% → 반등 {r['bounce']:+.0f}%"
                     f" · 2분 ${d2 / 1e3:.0f}K)", (r["price"] / pc - 1) * 100 if pc else None, store=store)
+        lp[(d0, sym)] = r["price"]
         log.info("재가속 %s %d번째 (눌림 %.0f%% → 반등 %.0f%%)", sym, n, r["drop"], r["bounce"])
         self._fast_hot[1].add(sym)
         if self.notifier and self._on("reaccel"):
@@ -2023,6 +2105,29 @@ class Collector:
         li = max(i for i, x in enumerate(b) if x[1] == lo)
         return (px / lo - 1) * 100, sum(1 for x in b[li:] if x[2] and x[0] and x[2] > x[0])
 
+    def _from_high(self, store, sym, price, now=None) -> str | None:
+        """'고점 $1.10 뒤 64분 −19%': 최근 3시간 1분봉 고점에서 지금까지 얼마나 빠졌나 (5% 이상, 고점 2분 뒤부터).
+        단타맵 따라하기(11/27): 알림에 '오른 폭'만 있고 '고점 뒤 빠진 폭'이 없어 늦은 알림을 못 알아봤다."""
+        try:
+            now = now or datetime.now(timezone.utc)
+            b = store.query("SELECT ts, high, close FROM bars_1m WHERE symbol=? AND ts>=? ORDER BY ts",
+                            (sym, iso(now - timedelta(hours=3))))
+        except Exception:
+            return None
+        b = [x for x in b if x[1]]
+        if len(b) < 3:
+            return None
+        hi = max(x[1] for x in b)
+        hts = max(x[0] for x in b if x[1] == hi)
+        px = price or b[-1][2]
+        if not px or not hi:
+            return None
+        mins = (now - datetime.fromisoformat(hts)).total_seconds() / 60
+        drop = (px / hi - 1) * 100
+        if drop > -5 or mins < 2:
+            return None
+        return f"고점 ${hi:.4g} 뒤 {mins:.0f}분 {drop:.0f}%"
+
     def _chase_line(self, store, sym, price) -> str:
         run, greens = self._run_up(store, sym, price)
         if run is None or run < self.CHASE_RUN_PCT:
@@ -2038,6 +2143,9 @@ class Collector:
         if r and r["days"]:                              # 며칠 전 급등주면 알림에 표시
             extra_tags = [runner_tag(r)] + list(extra_tags)
         m = lv["metrics"]
+        fh = self._from_high(store, sym, m.get("price"), now)
+        if fh:
+            extra_tags = [fh] + list(extra_tags)
         dm = json.loads(met or "{}")
         _sh = store.query("SELECT shares FROM stock_info WHERE symbol=?", (sym,))
         _shares = (_sh[0][0] if _sh and _sh[0][0] else None) or self._rt_shares.get(sym)
@@ -2695,10 +2803,11 @@ class Collector:
             except Exception as e:
                 log.warning("랭킹 훑기 실패: %s", str(e)[:160])
             try:
-                if session in (DAY, PRE, REGULAR, AFTER) and self.cfg.vsignal and "A1" in self.cfg.vsignal_strategies:
+                if session in (DAY, PRE, REGULAR, AFTER) and self.cfg.vsignal \
+                        and ("A1" in self.cfg.vsignal_strategies or "B1" in self.cfg.vsignal_strategies):
                     self._a1_tick(now, session, store)
             except Exception as e:
-                log.warning("A1 관리 실패: %s", str(e)[:160])
+                log.warning("A1/B1 관리 실패: %s", str(e)[:160])
             time.sleep(max(1.0, self.cfg.fast_scan_seconds - (time.time() - t0)))
 
     # 전 종목 현재가 따로 훑기 (2026-11-09): 메인 루프의 가격 폴링은 다른 일과 같이 돌아 실제 20~60초 간격이었음.
@@ -3461,7 +3570,7 @@ class Collector:
         """A1/M1 신호가 paper 전략에 연결되면 중복 가상 체결 알림을 숨긴다."""
         root = getattr(self, "root_cfg", None)
         trading = getattr(root, "trading", None)
-        strategy = {"A1": "alert_limit", "M1": "model_pick"}.get(v.get("strat"))
+        strategy = {"A1": "alert_limit", "M1": "model_pick", "D1": "deep_limit", "B1": "breakout_mimic"}.get(v.get("strat"))
         return bool(strategy and getattr(root, "mode", None) == "paper"
                     and (getattr(trading, "strategies", {}) or {}).get(strategy, {}).get("enabled"))
 
@@ -3487,15 +3596,16 @@ class Collector:
         return now - datetime.fromisoformat(v["opened"]) >= timedelta(minutes=st["minutes"]) or session == AFTER
 
     def _a1_tick(self, now: datetime, session: str, store) -> None:
-        """전략A 지정가·보유 관리 — 막히기 쉬운 메인 틱(공시 조회 등) 대신 빠른 훑기 스레드에서 2~3초마다 (스레드 전용 연결 store).
-        ORDER: minutes 분이 지나면 취소, 현재가나 그 뒤 1분봉 저가가 지정가에 닿으면 체결(알림). OPEN: 익절·손절·2시간 정리."""
+        """전략A·B 지정가·보유 관리 — 막히기 쉬운 메인 틱(공시 조회 등) 대신 빠른 훑기 스레드에서 2~3초마다 (스레드 전용 연결 store).
+        ORDER: minutes 분이 지나면 취소, 현재가나 그 뒤 1분봉 저가가 지정가에 닿으면 체결(알림). OPEN: 익절·손절·보유기한 정리.
+        B1(고점 돌파, 외부 신호 재현)도 A1 과 같은 '지정가 즉시 체결 감지' 메커니즘을 그대로 쓴다(전략 자체는 A1 과 별개)."""
         from ..vstrat import STRATEGIES
 
-        if self._paper_alert_limit_active({"strat": "A1"}):
-            return
-        st = STRATEGIES["A1"]
-        for r in store.query("SELECT * FROM vsignals WHERE strat='A1' AND status IN ('ORDER','OPEN')"):
+        for r in store.query("SELECT * FROM vsignals WHERE strat IN ('A1','B1') AND status IN ('ORDER','OPEN')"):
             v = self._vrow(r)
+            if self._paper_alert_limit_active(v):
+                continue
+            st = STRATEGIES[v["strat"]]
             sym = v["symbol"]
             last = (self.universe.get(sym) or {}).get("last")
             opened = datetime.fromisoformat(v["opened"])
@@ -3541,7 +3651,8 @@ class Collector:
         for v in rows:
             if self._paper_alert_limit_active(v):
                 ttl = (getattr(getattr(self, "root_cfg", None), "trading", None)
-                       .strategies.get("model_pick", {}).get("signal_ttl_seconds", 600)) if v["strat"] == "M1" else 0
+                       .strategies.get("model_pick", {}).get("signal_ttl_seconds", 600)) if v["strat"] == "M1" else \
+                    600 if v["strat"] == "D1" else 0         # D1: 체결 처리된 행을 매매 봇이 읽어 갈 시간 (10분)
                 if v["strat"] == "A1" or eod or now - datetime.fromisoformat(v["opened"]) >= timedelta(seconds=ttl):
                     with self.store.db:
                         self.store.db.execute("UPDATE vsignals SET status='EXPIRED', closed=? WHERE id=? AND status='OPEN'",
@@ -3561,9 +3672,9 @@ class Collector:
             return f"익절 +{tp:g}%"
         if ret <= -sl:
             return f"손절 −{sl:g}%"
-        if v.get("strat") == "A1":                       # 알림 지정가: 체결 뒤 hold_h 시간(또는 애프터장 마감)에 정리, 밀림 정리 없음
+        if v.get("strat") in ("A1", "D1"):               # 알림·깊은 눌림 지정가: 체결 뒤 hold_h 시간(또는 애프터장 마감)에 정리, 밀림 정리 없음
             from ..vstrat import STRATEGIES
-            h = STRATEGIES["A1"]["hold_h"]
+            h = STRATEGIES[v["strat"]]["hold_h"]
             return f"{h}시간 뒤 정리" if eod or now - datetime.fromisoformat(v["opened"]) >= timedelta(hours=h) else None
         if v.get("strat") == "M1":                       # 데이마켓 후보: 검증 그대로 (밀림 정리 없음, 정규장 마감 정리)
             from ..alertperf import trade_day
@@ -3593,6 +3704,13 @@ class Collector:
     def _vupdate(self, store, v: dict, last: float, now: datetime, session: str, hi: float | None = None, eod: bool = False) -> str | None:
         """현재가(또는 실시간 체결가)로 고점·저점 갱신 → 정리 사유면 닫고 알림. → 사유."""
         if self._paper_alert_limit_active(v):
+            return None
+        from ..splitguard import jump
+        if v.get("last") and jump(v["last"], last):             # 역분할·액면분할 의심 — 손익으로 안 치고 기록에서 뺀다
+            with store.db:
+                store.db.execute("UPDATE vsignals SET status='EXPIRED', closed=?, exit_reason=? WHERE id=? AND status='OPEN'",
+                                 (iso(now), f"분할 의심 제외 ({v['last']:.4g}→{last:.4g})", v["id"]))
+            log.warning("가상 포지션 분할 의심 제외 %s %s→%s", v["symbol"], v["last"], last)
             return None
         from ..precursor import vsignal_text
         from ..trading.strategies import SESSION_KO

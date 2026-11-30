@@ -13,6 +13,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from ..sessions import AFTER, DAY, PRE, REGULAR
+from . import flowscore
 from .strategies import Ctx, Plan, Strategy
 
 
@@ -81,10 +82,12 @@ class AlertLimit(Strategy):
                 except Exception:
                     pass
             entry_reason = f"A1 {'즉시 매수' if market else '눌림 지정가'}: {reason}"
-            out.append(Plan(self.name, sym, True, entry_reason, score=0.0, price=price,
+            fm = flowscore.metrics(ctx.mv.q, sym, opened)               # 수급 강도 점수 (알림 순간 거래대금·회전율·거래량)
+            out.append(Plan(self.name, sym, True, entry_reason, score=float(flowscore.score(fm) or 0), price=price,
                             stop=price * (1 - p["stop_loss_pct"] / 100),
                             target=price * (1 + p["take_profit_pct"] / 100),
                             sell_from=deadline, deadline=deadline,
                             context={"alert_opened": opened, "limit": limit, "signal_price": signal_price,
-                                     "alert_kind": kind, "entry_rule": "market" if market else "limit"}))
+                                     "alert_kind": kind, "entry_rule": "market" if market else "limit",
+                                     "flow_text": flowscore.text(fm), "flow": fm}))
         return out

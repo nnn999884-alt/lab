@@ -23,7 +23,7 @@ class FakeTrader:
 
 
 class Resp:
-    def __init__(self, body): self.body = body
+    def __init__(self, body, status_code=200): self.body, self.status_code = body, status_code
     def json(self): return self.body
 
 
@@ -222,9 +222,10 @@ def test_secrets_not_logged_and_long_messages_split(monkeypatch, caplog):
         calls.append((url, json))
         raise requests.ConnectionError(f"Max retries exceeded with url: {url}")
     monkeypatch.setattr(notify.requests, "post", post)
+    monkeypatch.setattr(notify.time, "sleep", lambda s: None)
     n = Notifier(hook, tok, "42", background=False)
     n.send("x\n" * 3000)                              # 6000자 → 텔레그램 2조각, 디스코드 4조각
-    assert sum(1 for u, _ in calls if "telegram" in u) == 2
+    assert sum(1 for u, _ in calls if "telegram" in u) == 6      # 조각 2개 × 3번 시도
     assert sum(1 for u, _ in calls if "discord" in u) == 4
     assert all(len(j.get("text", "")) <= 4000 for _, j in calls)
     assert "SECRET" not in caplog.text and "***" in caplog.text
@@ -256,3 +257,45 @@ def test_reentry_blocked_after_loss_exit_then_allowed(tmp_path):
     j.record_exit_fill(tid, 10, 0.95, "PRE", base)
     assert "재진입 대기" in risk.can_enter("runner_overnight", "INO", "2026-10-21", [], now=base + timedelta(minutes=2))
     assert risk.can_enter("runner_overnight", "INO", "2026-10-21", [], now=base + timedelta(minutes=21)) is None
+
+
+def test_telegram_retries_timeouts_and_5xx_then_succeeds(monkeypatch):
+    import requests
+    from pennybot.trading import notify
+
+    seq = [requests.ReadTimeout("t"), Resp({"ok": False, "description": "Bad Gateway"}, 502), Resp({"ok": True}, 200)]
+    def post(url, json=None, timeout=None):
+        x = seq.pop(0)
+        if isinstance(x, Exception):
+            raise x
+        return x
+    monkeypatch.setattr(notify.requests, "post", post)
+    monkeypatch.setattr(notify.time, "sleep", lambda s: None)
+    n = Notifier("", "tok", "42", background=False)
+    assert n._post_tg({"chat_id": "42", "text": "x"}) is True
+    assert n.lat["retries"] == 2 and n.lat["failed"] == 0 and seq == []
+
+
+def test_telegram_does_not_retry_client_errors(monkeypatch):
+    from pennybot.trading import notify
+
+    calls = []
+    def post(url, json=None, timeout=None):
+        calls.append(1)
+        return Resp({"ok": False, "description": "chat not found"}, 400)
+    monkeypatch.setattr(notify.requests, "post", post)
+    n = Notifier("", "tok", "42", background=False)
+    assert n._post_tg({"chat_id": "42", "text": "x"}) is False
+    assert len(calls) == 1 and n.lat["failed"] == 1
+
+
+def test_notify_latency_is_recorded_and_slow_ones_counted(caplog):
+    import logging
+    import time
+    n = Notifier(background=False)
+    t = time.monotonic()
+    with caplog.at_level(logging.WARNING):
+        n._record_latency(queued=t - 12, start=t - 7, backlog=3)       # 큐에서 5초 기다리고 7초 걸려 전송
+    assert n.lat["n"] == 1 and n.lat["slow"] == 1 and n.lat["max_wait"] >= 5
+    assert "알림 전송 지연" in caplog.text and "5초↑ 지연 1건" in n.latency_summary()
+

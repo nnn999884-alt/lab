@@ -56,12 +56,30 @@ def is_moving(live_m: dict, turnover_3m: float | None, session: str | None = Non
             and ((turnover_3m or 0) >= t_min or (live_m.get("vol_x") or 0) >= x_min))
 
 
-def flow_top_four(rows: list[dict], live_now: set[str], halted: set[str]) -> list[str]:
+def session_now(now: datetime | None = None) -> str:
+    """지금 미국 세션 (미 동부 시각: 20~04시 데이, ~09:30 프리, ~16시 정규장, 그 뒤 애프터)."""
+    from zoneinfo import ZoneInfo
+    t = (now or datetime.now(timezone.utc)).astimezone(ZoneInfo("America/New_York"))
+    h = t.hour + t.minute / 60
+    return "DAY" if h >= 20 or h < 4 else "PRE" if h < 9.5 else "REGULAR" if h < 16 else "AFTER"
+
+
+def top_min_dollar(state_dir: str, session: str | None = None) -> float:
+    """'우선 확인' 자격 최소 1분 거래대금 — 설정 `top_min_dollar_1m` 의 세션별 값 (못 읽으면 TOP_MIN_DOLLAR_1M)."""
+    from . import settings
+    try:
+        return float(settings.load(state_dir)["top_min_dollar_1m"][session or session_now()])
+    except Exception:
+        return TOP_MIN_DOLLAR_1M
+
+
+def flow_top_four(rows: list[dict], live_now: set[str], halted: set[str], min_dollar: float | None = None) -> list[str]:
     """Recent rising flow first; balance one-minute dollar and share turnover ranks."""
+    min_dollar = TOP_MIN_DOLLAR_1M if min_dollar is None else min_dollar
     rising = [r for r in rows if (r.get("live_m") or {}).get("ret15") is None
               or (r.get("live_m") or {}).get("ret15") >= 0]
     active = [r for r in rising if r["symbol"] in live_now and r["symbol"] not in halted
-              and (r.get("dollar_1m") or 0) >= TOP_MIN_DOLLAR_1M]
+              and (r.get("dollar_1m") or 0) >= min_dollar]
     n = len(active)
     def rank(value, values):
         return 1 + sum(other > value for other in values)
@@ -221,6 +239,59 @@ def live(minute_bars: list[tuple], prev_close: float, now: datetime | None = Non
         out["signals"].append("money")
     out["metrics"] = m
     return out
+
+
+BREAKOUT_MIN_CHG = 25.0     # 전날 종가 대비 % (research: '급등' 느슨 조건 ≥+25%)
+BREAKOUT_MIN_DV5 = 9e5      # 최근 5분 거래대금 ($90만)
+BREAKOUT_MIN_R15 = 6.0      # 최근 15분 상승률 (%)
+BREAKOUT_MIN_MCAP = 3e7     # 시총 $30M — 이 아래는 재현 시험에서 일관되게 손실
+
+
+def breakout_signal(today: list[tuple], prev_close: float | None, shares: float | None) -> dict | None:
+    """타봇형 고점 돌파: 오늘 새 고점 분봉 + 직전 15분 급등 + 5분 거래대금 급증 (다른 사람 봇 신호 모양 재현, 2026-11-30).
+    research/REPORT_타봇_신호_분석_1116.md §3·7: 신호 모양 = 오늘 새 고점 분봉 + 직전 5·15분 급등 + 5분 거래대금 급증.
+    이 모양을 느슨하게 재현하면 비용 후 전부 마이너스였지만, 시총 $30M 이상만 추리면 플러스였다(§6-3, 71건 합쳐 비용 후
+    약 +1.7% — 표본 작아 확정 아님). 그래서 시총 필터를 신호에 포함한다. 매수 규칙 검증이 아니라 B1 전략으로 모의로 쌓아서 보려는 것."""
+    if not prev_close or len(today) < 6 or not shares:
+        return None
+    hi = max(b[2] for b in today[:-1])
+    last = today[-1]
+    if last[2] < hi:
+        return None
+    chg = (last[4] / prev_close - 1) * 100
+    if chg < BREAKOUT_MIN_CHG:
+        return None
+    dv5 = sum(b[4] * b[5] for b in today[-5:])
+    if dv5 < BREAKOUT_MIN_DV5:
+        return None
+    now_ts = datetime.fromisoformat(last[0])
+    j = next((k for k in range(len(today) - 1, -1, -1)
+              if (now_ts - datetime.fromisoformat(today[k][0])).total_seconds() >= 900), None)
+    if j is None or not today[j][4]:
+        return None
+    r15 = (last[4] / today[j][4] - 1) * 100
+    if r15 < BREAKOUT_MIN_R15:
+        return None
+    mcap = last[4] * shares
+    if mcap < BREAKOUT_MIN_MCAP:
+        return None
+    return {"chg": chg, "dv5": dv5, "r15": r15, "mcap": mcap, "price": last[4]}
+
+
+def breakout_text(sym: str, name: str | None, price: float, chg: float, dv5: float, r15: float, mcap: float,
+                  session_ko: str) -> str:
+    from .trading.messages import money_s, pct, px
+    return "\n".join([
+        _head("🚀 고점 돌파 (외부 신호 재현)", sym, name),
+        f"**{px(price)}** ({pct(chg)} · {session_ko})",
+        "",
+        f"• **최근 15분** : {r15:+.1f}% · **5분 거래대금** : {money_s(dv5)}",
+        f"• **시총** : {money_s(mcap)}",
+        "",
+        "💬 다른 사람 봇 신호 모양 재현(시총 $30M 이상만) — B1 전용 신호, 검증 약함(71건, research/REPORT_타봇_신호_분석_1116.md)",
+    ])
+
+
 
 
 def money_at(bars: list[tuple], k: int, prev_close: float, shares: float | None) -> bool:
@@ -409,18 +480,20 @@ def after_move_text(sym: str, name: str | None, chg: float, price: float | None)
     ])
 
 
-BOTTOM_BOUNCE_PCT = 15.0  # 며칠 전 급등 뒤 바닥(그 뒤 최저가) 대비 이만큼 오르면 — 아직 옛 고점 근처는 아닐 때
+BOTTOM_BOUNCE_PCT = 8.0  # 며칠 전 급등 뒤 바닥(그 뒤 최저가) 대비 이만큼 오르면 — 아직 옛 고점 근처는 아닐 때
 
 
 def bottom_bounce_text(sym: str, name: str | None, price: float, low: float, level: float, days: int,
                        run_chg: float, session_ko: str) -> str:
     """며칠 전 급등주가 그 뒤 깊게 빠졌다가(일봉 기준) 바닥 찍고 다시 오르기 시작 — 2차 파동 초입.
     고점 접근(approach)은 옛 고점 가까이 와야 뜨고, 재가속(reaccel)은 당일 눌림만 보니 그 사이 구간은 못 잡았었다."""
-    from .trading.messages import pct, px
+    from .trading.messages import px
     return "\n".join([
-        _head("🌊 바닥 찍고 재반등", sym, name, f" — {days}일 전 +{run_chg:.0f}% 급등주"),
-        f"💵 {px(price)} ({(price / low - 1) * 100:+.0f}%, 바닥 대비) · {session_ko}",
-        f"바닥 {px(low)} → 옛 고점 {px(level)}까지 아직 {(level / price - 1) * 100:+.0f}% 남음",
+        _head("🌊 바닥 찍고 재반등", sym, name),
+        f"**{px(price)}** (바닥 대비 {(price / low - 1) * 100:+.0f}% · {session_ko})",
+        "",
+        f"• **바닥 → 옛 고점** : {px(low)} → {px(level)} ({(level / price - 1) * 100:+.0f}% 남음)",
+        f"• **과거 이력** : {days}일 전 +{run_chg:.0f}% 급등",
     ])
 
 
@@ -441,19 +514,25 @@ def signal_text(sym: str, name: str | None, lv: dict, session_ko: str, tags: lis
     from .trading.messages import money_s, pct, px
     m = lv["metrics"]
     return "\n".join(x for x in [
-        _head("📶 거래 터짐", sym, name, f" · {m['grade']}등급" if m.get("grade") else ""),
+        _head("📶 거래 터짐", sym, name, f" ({m['grade']}등급)" if m.get("grade") else ""),
+        f"**{px(m.get('price'))}** ({pct(m.get('chg'))} · {session_ko})",
         rise_line(m.get("chg")),
-        f"💵 {px(m.get('price'))} ({pct(m.get('chg'))}) · {session_ko}",
-        f"📊 3분 {money_s(m.get('dollar_3m'))} · 오늘 {money_s(m.get('dollar_today'))}",
-        f"🏷 {' · '.join(tags[:4])}" if tags else "",
-        "급등 전조 조건(전날 대비 +5%↑ + $10 미만/거래량 50배+/★★★ 중 하나, 프리 06~09시 밖은 3분 회전율 1%↑ 추가)은 아님 — 참고용",
-    ] if x)
+        "",
+        f"• **거래대금** : 오늘 {money_s(m.get('dollar_today'))} · 3분 {money_s(m.get('dollar_3m'))}",
+        f"• **태그** : {' · '.join(tags[:4])}" if tags else "",
+        "",
+        "💬 급등 전조 조건은 아님 — 참고용",
+    ] if x is not None)
 
 
 # 재가속: 급등 뒤 고점에서 15% 눌렸다가 저점에서 10% 다시 오른 순간.
 # 보관 1분봉 (그날 +30% 찍은 종목·일 1.6만 건 중 1,619건): 53% 가 그날 앞 고점을 다시 뚫었고 그 뒤 평균 최고 +41%.
 # 단, 그 자리에서 사면 −10% 먼저 54% · +20% 먼저 28% — 흔들림이 커서 타이트한 손절로는 못 먹는다.
 REACCEL_DROP, REACCEL_BOUNCE = 15.0, 10.0
+# 11/28: 깊게 눌린 재가속은 반등 5% 만 돼도 일찍 알린다. 11/13~ 1분봉 재현(알림 다음 분봉 매수·30분 ±10%): 눌림 15%+반등 10% −1.5%,
+# 눌림 30%+반등 5% −0.3%(승률 49%, 338건), 눌림 40%+반등 5% +0.2%(135건) — 깊이 눌릴수록 손실이 줄었지만 비용 3% 빼면 아직 마이너스.
+REACCEL_DEEP_DROP, REACCEL_DEEP_BOUNCE = 30.0, 3.0
+REACCEL_REPEAT_MIN_GAIN = 3.0      # 같은 종목 재가속 재알림은 직전 재가속 알림가보다 이만큼(%) 높을 때만
 # 그날 안에서 재가속이 몇 번째냐 → +300% 까지 갈 확률 (big300 비교: +20%대 그친 날 6410건 vs +300% 간 날 219건, 기준 3.3%)
 REACCEL_LIFT = {1: ("18%", "5.5배"), 2: ("30%", "9배"), 3: ("44%", "13배"), 4: ("64%", "20배"), 5: ("77%", "23배")}
 
@@ -489,11 +568,15 @@ def reaccel_text(sym: str, name: str | None, r: dict, prev_close: float | None, 
     lift = REACCEL_LIFT.get(min(n, 5))
     return "\n".join(x for x in [
         _head(f"{badge} 재가속", sym, name, f" · 오늘 {n}번째"),
-        f"💵 {px(r['price'])}" + (f" ({pct(chg)})" if chg is not None else "") + f" · {session_ko}",
-        f"📊 고점 {px(r['high'])} → 저점 {px(r['low'])} ({r['drop']:+.0f}%) → 반등 {r['bounce']:+.0f}% · 앞 고점까지 {r['to_high']:+.0f}%",
-        f"🏷 {' · '.join(tags[:4])}" if tags else "",
-        f"💬 흔들림 큼 — 손절 넓게 (오늘 {n}번째, +300% 도달 {lift[0]})",
-    ] if x)
+        f"**{px(r['price'])}**" + (f" ({pct(chg)} · {session_ko})" if chg is not None else f" ({session_ko})"),
+        "",
+        f"• **가격 흐름** : 고점 {px(r['high'])} → 저점 {px(r['low'])} ({r['drop']:+.0f}%)",
+        f"• **반등** : {r['bounce']:+.0f}% · 앞 고점까지 {r['to_high']:+.0f}%",
+        f"• **깊은 눌림** : {r['drop']:+.0f}% 빠졌다 반등 시작 (초입)" if r.get("deep") else "",
+        f"• **태그** : {' · '.join(tags[:4])}" if tags else "",
+        "",
+        f"💬 흔들림 큼 — 손절 넓게 (+300% 도달 {lift[0]})",
+    ] if x is not None)
 
 
 def runner_tag(r: dict) -> str:
@@ -515,14 +598,19 @@ def approach_text(sym: str, name: str | None, r: dict, stage: int, price: float,
     from .trading.messages import money_s, pct, px
     _, _, _, title, past = APPROACH[stage - 1]
     chg = (price / prev_close - 1) * 100 if prev_close else None
-    return "\n".join([
-        _head(title, sym, name, f" — {r['days']}일 전 +{r['run_chg']:.0f}% 급등주"),
-        f"💵 {px(price)}" + (f" ({pct(chg)})" if chg is not None else "") + f" · {session_ko}",
-        f"넘어야 할 고점 {px(r['level'])} ({r['run_d'][5:]} 급등 뒤 최고) · 남은 거리 {(r['level'] / price - 1) * 100:+.1f}%",
-        f"급등 뒤 최저 {px(r['low'])} ({(r['low'] / r['level'] - 1) * 100:+.0f}%)" + (f" · 최근 1분 {money_s(dollar_60s)}" if dollar_60s else ""),
-        *([f"🏷 {' · '.join(tags)}"] if tags else []),
-        f"과거: {past}",
-    ])
+    lines = [
+        _head(title, sym, name),
+        f"**{px(price)}**" + (f" ({pct(chg)} · {session_ko})" if chg is not None else f" ({session_ko})"),
+        "",
+        f"• **가격 흐름** : 최저 {px(r['low'])} → 현재 {px(price)} → 고점 {px(r['level'])} ({(r['level'] / price - 1) * 100:+.1f}% 남음)",
+    ]
+    if dollar_60s:
+        lines.append(f"• **거래** : 최근 1분 {money_s(dollar_60s)}")
+    lines.append(f"• **과거 이력** : {r['days']}일 전 +{r['run_chg']:.0f}% 급등 ({r['run_d'][5:]} 고점 {px(r['level'])})")
+    if tags:
+        lines.append(f"• **태그** : {' · '.join(tags)}")
+    lines += ["", f"👍 **과거 통계** : {past}"]
+    return "\n".join(lines)
 
 
 def ask_depth(ob: dict, price: float, pct: float = 10.0) -> float | None:
@@ -574,7 +662,7 @@ def alert_text(sym: str, name: str | None, day: dict, lv: dict, session_ko: str,
     g = m.get("grade")
     turn = m.get("vol_today", 0) / shares * 100 if shares else None
     turn3 = m.get("vol_3m", 0) / shares * 100 if shares else None
-    risk_tags = [t for t in (tags or []) if any(k in t for k in ("공모", "액면병합", "전환사채", "상폐", "희석", "증자", "워런트"))]
+    risk_tags = [t for t in (tags or []) if any(k in t for k in ("공모", "병합", "전환사채", "상폐", "희석", "증자", "워런트"))]
     good_tags = [t for t in (tags or []) if t not in risk_tags]
     quote_bits = []
     if turn is not None and turn <= MAX_TURNOVER:
@@ -587,20 +675,21 @@ def alert_text(sym: str, name: str | None, day: dict, lv: dict, session_ko: str,
     tip = {"🔴 추격 주의": "과열 — 추격 금지", "🟠 진행 중": "눌림 뒤 재상승 확인",
            "🟡 움직이기 시작": "거래량 지속 확인", "🟢 아직 조용": "지켜보기"}.get(j["state"], "")
     lines = [
-        _head("🚨 급등 전조", sym, name, f" · {g}등급" if g else ""),
+        _head("🚨 급등 전조", sym, name, f" ({g}등급)" if g else ""),
+        f"**{px(m['price'])}** ({pct(m['chg'])} · {session_ko})",
         rise_line(m.get("chg")),
-        f"💵 {px(m['price'])} ({pct(m['chg'])}) · {session_ko}",
         f"{j['state']} · 거래 {j['flow']}",
         "",
-        f"📊 1시간 {m.get('vol_x', 0):.1f}배 · 오늘 {money_s(m.get('dollar_today'))} · 3분 {money_s(m.get('dollar_3m'))}",
+        f"• **거래대금** : 오늘 {money_s(m.get('dollar_today'))} · 3분 {money_s(m.get('dollar_3m'))}",
+        f"• **1시간 거래량** : 전 시간대비 {m.get('vol_x', 0):.1f}배",
     ]
-    if quote_bits:
-        lines.append(" · ".join(quote_bits))
-    lines.append(f"위치 60일 고점 {pct(dm.get('dd60'))} · 전날 거래량 {times(dm.get('vol_ratio'))}"
-                 f" · 변동폭 {dm.get('range30') or 0:.0f}%")
-    lines.append(f"📉 전조 {day['score']}점" + (f" — {' · '.join(on_d[:5])}" if on_d else ""))
+    for b in quote_bits:
+        lines.append("• " + b)
+    lines.append(f"• **바닥 위치** : 60일 고점 {pct(dm.get('dd60'))}")
+    lines.append(f"• **과거 이력** : 전날 거래량 {times(dm.get('vol_ratio'))} · 변동폭 {dm.get('range30') or 0:.0f}%")
+    lines.append(f"• **전조** : {day['score']}점" + (f" — {' · '.join(on_d[:5])}" if on_d else ""))
     if risk_tags:
-        lines += ["", "⚠️ " + " · ".join(risk_tags[:4])]
+        lines += ["", "⚠️ **주의** : " + " · ".join(risk_tags[:4])]
     if good_tags:
         lines.append("🏷 " + " · ".join(good_tags[:4]))
     if tip:
@@ -1012,10 +1101,12 @@ def ranked(db_path: str, limit: int = 50, only_active: bool = True,
         _money_bar = lambda ses: bars_.get(ses or "REGULAR", 5000.0)
         # 맨 위 네 종목은 최근 60초 거래대금과 회전율 순위를 함께 반영한다.
         halted = _halted_now(con)
-        top_syms = flow_top_four(rows, live_now, halted)
+        top_min = top_min_dollar(str(Path(db_path).parent))
+        top_syms = flow_top_four(rows, live_now, halted, top_min)
         top_set = set(top_syms)
         for i, r in enumerate(rows):
             r["flow_top"] = r["symbol"] in top_set
+            r["top_min_dollar"] = top_min             # 화면의 '우선 확인'이 같은 세션 기준을 쓰도록
             m_ = r["live_m"]                       # '지금 움직임' 탭: 하루 단위 신호(live)는 거의 전부 켜져 있어서 따로 본다
             r["halted"] = r["symbol"] in halted
             r["moving"] = r["symbol"] not in halted and is_moving(m_, r.get("turnover_3m"))

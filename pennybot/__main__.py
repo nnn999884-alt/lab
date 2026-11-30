@@ -337,7 +337,9 @@ def cmd_trade(cfg: Config, once: bool) -> None:
         ex = LiveExchange(client, market)
         logging.warning("⚠️  실거래 모드: 토스증권 계좌로 실제 주문이 나갑니다.")
     else:
-        ex = PaperExchange(market, t.paper_cash, Path(cfg.state_dir) / "paper_account.json", fee_pct=t.fee_pct)
+        from .splitguard import GuardedMarket              # 역분할·액면분할로 가격이 튀어도 모의 손익이 안 망가지게
+        ex = PaperExchange(GuardedMarket(market, Path(cfg.state_dir) / "split_factors.json"), t.paper_cash,
+                           Path(cfg.state_dir) / "paper_account.json", fee_pct=t.fee_pct)
     cal = SessionCalendar(None if use_ls() else client)      # LS 에는 장 캘린더가 없어 평일 근사(static_day)
     if not Path(cfg.collector.db_path).exists():
         logging.warning("수집기 DB(%s)가 없습니다. 'python -m pennybot collect' 를 같이 돌려야 전략이 후보를 찾습니다.",

@@ -204,10 +204,10 @@ def test_a1_tick_fills_and_expires(tmp_path):
         with store.db:
             store.db.execute("INSERT INTO vsignals (symbol, d0, opened, session, entry, score, reason, status, high, low, last, tp, sl, strat) "
                              "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                             (sym, "2026-11-18", opened.isoformat(), "PRE", entry, 0, "t", "ORDER", entry, entry, entry, 30, 30, "A1"))
+                             (sym, "2026-11-18", opened.isoformat(), "REGULAR", entry, 0, "t", "ORDER", entry, entry, entry, 30, 30, "A1"))
     put("AAA", now - timedelta(seconds=60), 1.00)           # 현재가가 이미 지정가 → 체결
     put("BBB", now - timedelta(seconds=240), 1.00)          # 4분 지남 → 취소 (현재가 1.20 > 지정가)
-    c._a1_tick(now, "PRE", store)
+    c._a1_tick(now, "REGULAR", store)
     st = {r[0]: r[1] for r in store.query("SELECT symbol, status FROM vsignals WHERE strat='A1'")}
     assert st == {"AAA": "OPEN", "BBB": "EXPIRED"}
 
@@ -303,5 +303,7 @@ def test_a1_virtual_order_day_expires_only_when_session_changes():
     v = {"session": "DAY", "opened": (now - timedelta(hours=2)).isoformat()}
     assert Collector._a1_order_expired(v, now, "DAY", st) is False                   # 데이마켓 안에선 계속 유지
     assert Collector._a1_order_expired(v, now, "PRE", st) is True                    # 프리장 시작되면 취소
-    p = {"session": "PRE", "opened": (now - timedelta(minutes=4)).isoformat()}
-    assert Collector._a1_order_expired(p, now, "PRE", st) is True                    # 다른 세션은 3분
+    p = {"session": "REGULAR", "opened": (now - timedelta(minutes=4)).isoformat()}
+    assert Collector._a1_order_expired(p, now, "REGULAR", st) is True                # 정규장은 3분
+    q = {"session": "PRE", "opened": (now - timedelta(minutes=40)).isoformat()}
+    assert Collector._a1_order_expired(q, now, "PRE", st) is False                   # 프리장도 세션 끝까지
