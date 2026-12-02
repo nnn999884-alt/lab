@@ -621,9 +621,11 @@ class Collector:
             self._depth_dump(sym, now, kind, store)
         (store or self.store).put_events([{"ts": iso(now), "symbol": sym, "kind": kind, "text": text, "value": value}])
         from ..alertperf import ALL_KINDS
-        if kind in ALL_KINDS and kind not in ("breakout", "burst"):
+        if kind in ALL_KINDS and kind not in ("breakout", "burst", "approach", "bottom_bounce"):
             # breakout 은 A1 이 아니라 전용 B1(_b1_order, 자기 신호)로 간다.
             # burst(거래 터짐)는 매매 안 하기로 함 — 연구(pennybot-burst-trigger-study-1102)에서 따라 사면 순손해(승률 42%·−3.3%).
+            # approach(이전 고점 접근)도 매매 안 함 — 12/02 모의매매 실측 8건 승률 25%·평균 −28.8%(고점 바로 밑에서 눌려 손절까지 감).
+            # bottom_bounce(바닥 반등)도 매매 안 함 — 12/02 모의매매 실측 18건 승률 28%·평균 −3.9%.
             # 대시보드 피드·텔레그램 알림은 그대로, A1 모의 주문만 안 낸다.
             try:
                 self._a1_order(now, sym, kind, store or self.store)
